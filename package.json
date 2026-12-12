@@ -1,0 +1,14 @@
+{
+  "name": "mutabaah-yaumiyah",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Aplikasi mutaba'ah yaumiyah harian: offline-first, PWA, dan sinkronisasi Google Drive opsional.",
+  "scripts": {
+    "lint": "node --check app.js && node --check sw.js",
+    "test": "npm run lint && node --test tests/static.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}

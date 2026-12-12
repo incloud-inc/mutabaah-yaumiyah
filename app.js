@@ -348,6 +348,19 @@ const ISLAMIC_EVENTS = [
 ];
 
 const STORAGE_KEY = 'mutabaah_yaumiyah_data_v2';
+const LEGACY_STORAGE_KEY = 'mutabaah_yaumiyah_data_v1';
+const GDRIVE_CONFIG_KEY = 'mutabaah_gdrive_config';
+const GDRIVE_SYNC_FILE = 'mutabaah_yaumiyah_sync.json';
+const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
+const ALLOWED_TASK_CATEGORIES = ['Dzikir', 'Sosial', 'Jasadiyah', 'Fikriyah', 'Berkarya'];
+const ALLOWED_THEME_MODES = ['light', 'dark', 'theme-light', 'theme-dark'];
+const LEGACY_THEME_MODES = { terang: 'light', gelap: 'dark' };
+const TASK_ID_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_IMAGE_DATA_URL_LENGTH = 3 * 1024 * 1024;
+const MAX_TASKS = 500;
+const MAX_HISTORY_DAYS = 20000;
+const MAX_TASK_IDS_PER_DAY = 500;
 
 // Application State
 class MutabaahApp {
@@ -356,6 +369,15 @@ class MutabaahApp {
   }
 
   constructor() {
+    // Performance caches (rebuilt lazily and invalidated only when needed)
+    this._hijriCache = new Map();
+    this._progressCache = new Map();
+    this._countdownCache = null;
+    this._heatmapInitialized = false;
+    this._modalFocusStack = [];
+    this._gdriveTokenPromise = null;
+    this._gdriveAuthNotified = false;
+
     this.state = {
       profile: {
         name: 'Hamba Allah',
@@ -371,6 +393,7 @@ class MutabaahApp {
         color: 'orange', // Key in OPEN_COLOR_PALETTES: Surya Sahara (Default Baru)
         mode: 'light'    // 'light' (Mode Terang Default Baru)
       },
+      themeUpdatedAt: 0,
       tasks: [...DEFAULT_TASKS],
       history: {}, // Format: { "YYYY-MM-DD": ["task-id-1", "task-id-2"] }
       selectedDate: this.formatDate(new Date()),
@@ -385,7 +408,7 @@ class MutabaahApp {
   getThemeAvatarSvg(themeKey, mode) {
     const palette = OPEN_COLOR_PALETTES[themeKey] || OPEN_COLOR_PALETTES.green;
     const c = palette.colors;
-    const isLight = mode !== 'dark';
+    const isLight = mode === 'light' || mode === 'theme-light';
     const col1 = isLight ? c[5] : c[8];
     const col2 = isLight ? c[3] : c[6];
     const iconColor = '#ffffff';
@@ -397,7 +420,7 @@ class MutabaahApp {
   getThemeCoverSvg(themeKey, mode) {
     const palette = OPEN_COLOR_PALETTES[themeKey] || OPEN_COLOR_PALETTES.green;
     const c = palette.colors;
-    const isLight = mode !== 'dark';
+    const isLight = mode === 'light' || mode === 'theme-light';
     const cBg1 = isLight ? c[1] : c[9];
     const cBg2 = isLight ? c[3] : '#0c0e12';
     const cGrid = isLight ? c[5] : c[4];
@@ -442,14 +465,35 @@ class MutabaahApp {
     return `${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}`;
   }
 
+  // Blend two HEX colors. ratio is the weight of colorB (0..1).
+  mixHex(colorA, colorB, ratio = 0.5) {
+    const parse = (hex) => {
+      let clean = String(hex || '#000000').replace('#', '');
+      if (clean.length === 3) clean = clean.split('').map(c => c + c).join('');
+      const num = parseInt(clean, 16);
+      return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+    };
+    const a = parse(colorA);
+    const b = parse(colorB);
+    const w = Math.min(1, Math.max(0, ratio));
+    const blended = a.map((v, i) => Math.round(v * (1 - w) + b[i] * w));
+    return `#${blended.map(v => v.toString(16).padStart(2, '0')).join('')}`;
+  }
+
   // Islamic (Hijriyah) date calculation via Umm al-Qura Intl API
   getHijriDateParts(dateObj) {
+    const cacheKey = this.formatDate(dateObj);
+    if (this._hijriCache && this._hijriCache.has(cacheKey)) {
+      return this._hijriCache.get(cacheKey);
+    }
+
     const hijriMonths = [
       'Muharram', 'Shafar', 'Rabi\'ul Awwal', 'Rabi\'ul Akhir',
       'Jumadil Ula', 'Jumadil Akhir', 'Rajab', 'Sya\'ban',
       'Ramadhan', 'Syawwal', 'Dzulqa\'dah', 'Dzulhijjah'
     ];
 
+    let result;
     try {
       const parts = new Intl.DateTimeFormat('id-u-ca-islamic-umalqura', {
         day: 'numeric',
@@ -462,7 +506,7 @@ class MutabaahApp {
       const year = Number(parts.find(p => p.type === 'year')?.value || 1448);
       const monthName = hijriMonths[(month - 1) % 12] || 'Hijriyah';
 
-      return {
+      result = {
         day,
         month,
         year,
@@ -470,7 +514,7 @@ class MutabaahApp {
         text: `${day} ${monthName} ${year} H`
       };
     } catch (e) {
-      return {
+      result = {
         day: 1,
         month: 1,
         year: 1448,
@@ -478,6 +522,12 @@ class MutabaahApp {
         text: '1 Muharram 1448 H'
       };
     }
+
+    if (this._hijriCache) {
+      if (this._hijriCache.size > 5000) this._hijriCache.clear();
+      this._hijriCache.set(cacheKey, result);
+    }
+    return result;
   }
 
   // Format Dual Date: Utamakan Hijriyah di atas, Masehi di bawahnya miring non-bold lebih kecil 2 font
@@ -527,15 +577,32 @@ class MutabaahApp {
   // Storage Methods (Local Internal Storage with Quota Guard)
   loadFromStorage() {
     try {
-      const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('mutabaah_yaumiyah_data_v1');
+      const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (parsed.profile) this.state.profile = { ...this.state.profile, ...parsed.profile };
-        if (parsed.theme) this.state.theme = { ...this.state.theme, ...parsed.theme };
-        if (parsed.firstUseDate) {
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Struktur data lokal tidak valid.');
+        }
+
+        if (parsed.profile && typeof parsed.profile === 'object' && !Array.isArray(parsed.profile)) {
+          this.state.profile = { ...this.state.profile, ...parsed.profile };
+        }
+        if (parsed.theme && typeof parsed.theme === 'object' && !Array.isArray(parsed.theme)) {
+          const themeColor = OPEN_COLOR_PALETTES[parsed.theme.color] ? parsed.theme.color : this.state.theme.color;
+          const normalizedMode = LEGACY_THEME_MODES[parsed.theme.mode] || parsed.theme.mode;
+          const themeMode = ALLOWED_THEME_MODES.includes(normalizedMode) ? normalizedMode : this.state.theme.mode;
+          this.state.theme = { color: themeColor, mode: themeMode };
+        }
+        if (Number.isFinite(Number(parsed.themeUpdatedAt))) {
+          this.state.themeUpdatedAt = Number(parsed.themeUpdatedAt);
+        }
+
+        if (this.isValidDateKey(parsed.firstUseDate)) {
           this.state.firstUseDate = parsed.firstUseDate;
         } else {
-          const recordedDates = parsed.history ? Object.keys(parsed.history).sort() : [];
+          const recordedDates = parsed.history && typeof parsed.history === 'object' && !Array.isArray(parsed.history)
+            ? Object.keys(parsed.history).filter(k => this.isValidDateKey(k)).sort()
+            : [];
           if (recordedDates.length > 0) {
             const earliest = this.parseDate(recordedDates[0]);
             this.state.firstUseDate = this.formatDate(new Date(earliest.getFullYear(), earliest.getMonth(), 1));
@@ -544,13 +611,14 @@ class MutabaahApp {
             this.state.firstUseDate = this.formatDate(new Date(now.getFullYear(), now.getMonth(), 1));
           }
         }
+
         if (parsed.tasks && Array.isArray(parsed.tasks)) {
           // Check if tasks are from old format or need migration
-          const hasOldCategories = parsed.tasks.some(t => 
-            ['Wajib', 'Sunnah', 'Al-Qur\'an', 'Ilmu', 'Jasmani'].includes(t.category)
+          const hasOldCategories = parsed.tasks.some(t =>
+            t && ['Wajib', 'Sunnah', 'Al-Qur\'an', 'Ilmu', 'Jasmani'].includes(t.category)
           );
           if (hasOldCategories) {
-            const customTasks = parsed.tasks.filter(t => t.id && t.id.startsWith('custom-task-'));
+            const customTasks = parsed.tasks.filter(t => t && t.id && String(t.id).startsWith('custom-task-'));
             customTasks.forEach(t => {
               if (t.category === 'Wajib' || t.category === 'Sunnah') t.category = 'Shalat';
               else if (t.category === 'Al-Qur\'an') t.category = 'Tilawah';
@@ -562,193 +630,203 @@ class MutabaahApp {
             this.state.tasks = parsed.tasks;
           }
         }
-        if (parsed.history) this.state.history = parsed.history;
+        if (parsed.history && typeof parsed.history === 'object' && !Array.isArray(parsed.history)) {
+          this.state.history = parsed.history;
+        }
       } else {
         const now = new Date();
         this.state.firstUseDate = this.formatDate(new Date(now.getFullYear(), now.getMonth(), 1));
-        this.seedDemoActivity();
-        this.saveToStorage();
+        // First run starts with an empty, honest record (no fake demo history).
+        this.saveToStorage({ skipSync: true });
       }
+      this.clearProgressCache();
       // Ensure default view starts at 'Shalat' (Kategori Pertama)
       this.state.activeCategory = 'Shalat';
     } catch (e) {
       console.error('Error loading data from local storage:', e);
       this.state.activeCategory = 'Shalat';
+      this.clearProgressCache();
     }
   }
 
-  saveToStorage() {
+  buildStoragePayload() {
+    return {
+      version: 2,
+      savedAt: new Date().toISOString(),
+      firstUseDate: this.state.firstUseDate,
+      profile: this.state.profile,
+      theme: this.state.theme,
+      themeUpdatedAt: this.state.themeUpdatedAt || 0,
+      tasks: this.state.tasks,
+      history: this.state.history
+    };
+  }
+
+  saveToStorage(options = {}) {
     try {
-      const dataToSave = {
-        version: 2,
-        savedAt: new Date().toISOString(),
-        firstUseDate: this.state.firstUseDate,
-        profile: this.state.profile,
-        theme: this.state.theme,
-        tasks: this.state.tasks,
-        history: this.state.history
-      };
-      const serialized = JSON.stringify(dataToSave);
-      
+      const serialized = JSON.stringify(this.buildStoragePayload());
+
       // Quota warning: if storage usage exceeds ~3.5MB (approx 3.5M characters)
       if (serialized.length > 3.5 * 1024 * 1024) {
-        console.warn('Storage usage is nearing 4MB limit. Consider exporting backup.');
+        console.warn('Storage usage is nearing 4MB limit. Pertimbangkan menghapus foto kustom atau data lama.');
       }
-      
+
       localStorage.setItem(STORAGE_KEY, serialized);
-      this.triggerDebouncedGdriveSync();
+      if (!options.skipSync) {
+        this.triggerDebouncedGdriveSync();
+      }
     } catch (e) {
       console.error('Error saving data to local storage:', e);
       if (e.name === 'QuotaExceededError' || e.code === 22) {
-        this.showToast('Memori browser penuh! Harap cadangkan dan reset sebagian data.', 'error');
+        this.showToast('Memori browser penuh! Hapus foto kustom atau reset sebagian data.', 'error');
       } else {
         this.showToast('Penyimpanan penuh atau gagal menyimpan data!', 'error');
       }
     }
   }
 
-  // Strict Schema Validation for JSON Backup Import
+  clearProgressCache(dateStr = null) {
+    if (!this._progressCache) return;
+    if (dateStr) this._progressCache.delete(dateStr);
+    else this._progressCache.clear();
+  }
+
+  isValidDateKey(value) {
+    if (typeof value !== 'string' || !DATE_REGEX.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  }
+
+  // Strict schema validation for Google Drive sync payloads.
+  // Manual JSON import is intentionally removed; remote data is still untrusted.
   validateBackupSchema(imported) {
+    const fail = (message) => ({ valid: false, message });
+
     if (!imported || typeof imported !== 'object' || Array.isArray(imported)) {
-      return { valid: false, message: 'Format data JSON tidak valid (harus berupa objek).' };
+      return fail('Format data tidak valid (harus berupa objek).');
     }
 
     // Validate tasks array if present
-    if (imported.tasks) {
+    if (imported.tasks !== undefined) {
       if (!Array.isArray(imported.tasks)) {
-        return { valid: false, message: 'Daftar amalan (tasks) harus berupa array.' };
+        return fail('Daftar amalan (tasks) harus berupa array.');
       }
+      if (imported.tasks.length > MAX_TASKS) {
+        return fail(`Jumlah amalan melebihi batas (maks ${MAX_TASKS}).`);
+      }
+
+      const seenIds = new Set();
       for (const t of imported.tasks) {
-        if (!t || typeof t !== 'object' || !t.id || !t.title || !t.category) {
-          return { valid: false, message: 'Item amalan tidak memiliki struktur yang lengkap (id, title, category).' };
+        if (!t || typeof t !== 'object' || Array.isArray(t)) {
+          return fail('Item amalan harus berupa objek.');
         }
-        if (typeof t.title !== 'string' || t.title.length > 120) {
-          return { valid: false, message: 'Judul amalan melebihi batas panjang yang diizinkan (maks 120 karakter).' };
+        if (typeof t.id !== 'string' || !TASK_ID_REGEX.test(t.id)) {
+          return fail('ID amalan hanya boleh berisi huruf, angka, tanda hubung, dan garis bawah (maks 64 karakter).');
+        }
+        if (seenIds.has(t.id)) {
+          return fail(`ID amalan "${t.id}" duplikat.`);
+        }
+        seenIds.add(t.id);
+
+        if (typeof t.title !== 'string' || !t.title.trim() || t.title.length > 120) {
+          return fail('Judul amalan wajib diisi dan maksimal 120 karakter.');
+        }
+        if (typeof t.category !== 'string' || !ALLOWED_TASK_CATEGORIES.includes(t.category)) {
+          return fail('Kategori amalan tidak dikenali.');
+        }
+        if (t.desc !== undefined && (typeof t.desc !== 'string' || t.desc.length > 250)) {
+          return fail('Keterangan amalan maksimal 250 karakter.');
         }
       }
     }
 
     // Validate history if present
-    if (imported.history) {
+    if (imported.history !== undefined) {
       if (typeof imported.history !== 'object' || Array.isArray(imported.history)) {
-        return { valid: false, message: 'Riwayat mutabaah (history) harus berupa objek tanggal.' };
+        return fail('Riwayat mutabaah (history) harus berupa objek tanggal.');
       }
-      const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
-      for (const [dateKey, taskList] of Object.entries(imported.history)) {
-        if (!dateRegex.test(dateKey) || !Array.isArray(taskList)) {
-          return { valid: false, message: `Format riwayat tanggal "${dateKey}" tidak valid.` };
+      const historyEntries = Object.entries(imported.history);
+      if (historyEntries.length > MAX_HISTORY_DAYS) {
+        return fail(`Jumlah hari riwayat melebihi batas (maks ${MAX_HISTORY_DAYS}).`);
+      }
+
+      for (const [dateKey, taskList] of historyEntries) {
+        if (!this.isValidDateKey(dateKey)) {
+          return fail(`Format riwayat tanggal "${dateKey}" tidak valid.`);
+        }
+        if (!Array.isArray(taskList)) {
+          return fail(`Riwayat tanggal "${dateKey}" harus berupa array.`);
+        }
+        if (taskList.length > MAX_TASK_IDS_PER_DAY) {
+          return fail(`Riwayat tanggal "${dateKey}" melebihi batas jumlah amalan.`);
+        }
+        for (const taskId of taskList) {
+          if (typeof taskId !== 'string' || taskId.length > 80 || !TASK_ID_REGEX.test(taskId)) {
+            return fail(`ID amalan pada riwayat "${dateKey}" tidak valid.`);
+          }
         }
       }
     }
 
     // Validate profile if present
-    if (imported.profile && typeof imported.profile === 'object') {
+    if (imported.profile !== undefined) {
+      if (!imported.profile || typeof imported.profile !== 'object' || Array.isArray(imported.profile)) {
+        return fail('Profil harus berupa objek.');
+      }
       const p = imported.profile;
-      if (p.name && (typeof p.name !== 'string' || p.name.length > 80)) {
-        return { valid: false, message: 'Nama profil melebihi panjang maksimum.' };
+      if (p.name !== undefined && (typeof p.name !== 'string' || p.name.length > 80)) {
+        return fail('Nama profil maksimal 80 karakter.');
       }
-      if (p.handle && (typeof p.handle !== 'string' || p.handle.length > 50)) {
-        return { valid: false, message: 'Username handle melebihi panjang maksimum.' };
+      if (p.handle !== undefined && (typeof p.handle !== 'string' || p.handle.length > 50)) {
+        return fail('Username handle maksimal 50 karakter.');
       }
-      if (p.bio && (typeof p.bio !== 'string' || p.bio.length > 250)) {
-        return { valid: false, message: 'Bio profil melebihi panjang maksimum.' };
+      if (p.bio !== undefined && (typeof p.bio !== 'string' || p.bio.length > 250)) {
+        return fail('Bio profil maksimal 250 karakter.');
       }
+      if (p.status !== undefined && (typeof p.status !== 'string' || p.status.length > 30)) {
+        return fail('Status profil maksimal 30 karakter.');
+      }
+      for (const imageKey of ['avatar', 'cover']) {
+        if (p[imageKey] !== undefined && p[imageKey] !== '') {
+          if (typeof p[imageKey] !== 'string' ||
+              !p[imageKey].startsWith('data:image/') ||
+              p[imageKey].length > MAX_IMAGE_DATA_URL_LENGTH) {
+            return fail(`Gambar profil (${imageKey}) tidak valid atau terlalu besar.`);
+          }
+        }
+      }
+    }
+
+    // Validate theme if present
+    if (imported.theme !== undefined) {
+      if (!imported.theme || typeof imported.theme !== 'object' || Array.isArray(imported.theme)) {
+        return fail('Tema harus berupa objek.');
+      }
+      if (!OPEN_COLOR_PALETTES[imported.theme.color]) {
+        return fail('Warna tema tidak dikenali.');
+      }
+      const normalizedMode = LEGACY_THEME_MODES[imported.theme.mode] || imported.theme.mode;
+      if (!ALLOWED_THEME_MODES.includes(normalizedMode)) {
+        return fail('Mode tema tidak dikenali.');
+      }
+    }
+
+    if (imported.firstUseDate !== undefined && !this.isValidDateKey(imported.firstUseDate)) {
+      return fail('Tanggal mulai penggunaan (firstUseDate) tidak valid.');
+    }
+
+    if (imported.themeUpdatedAt !== undefined && !Number.isFinite(Number(imported.themeUpdatedAt))) {
+      return fail('Timestamp tema tidak valid.');
     }
 
     return { valid: true };
   }
 
-  // Pre-fill realistic activity for demonstration if first-time load
-  seedDemoActivity() {
-    const today = new Date();
-    const rawatibPool = [
-      'rawatib-subuh-qabliyah',
-      'rawatib-zuhur-qabliyah',
-      'rawatib-zuhur-badiyah',
-      'rawatib-maghrib-badiyah',
-      'rawatib-isya-badiyah'
-    ];
-    const sunnahPool = [
-      'sunnah-qiyamul-lail',
-      'sunnah-witir',
-      'sunnah-dhuha',
-      'sunnah-taubat'
-    ];
-    const tilawahPool = [
-      'tilawah-2-lembar',
-      'tilawah-4-lembar',
-      'tilawah-1-juz'
-    ];
-    const tasksPool = this.state.tasks.map(t => t.id);
-
-    // Generate recent days within current month (starting from day 1 up to yesterday)
-    const currentDayOfMonth = today.getDate();
-    const daysToSeed = Math.min(25, Math.max(0, currentDayOfMonth - 1));
-
-    for (let i = daysToSeed; i >= 1; i--) {
-      const d = new Date(today);
-      d.setDate(today.getDate() - i);
-      const dateKey = this.formatDate(d);
-      const dayPicks = [];
-
-      // Pick 3-5 fardhu prayers with specific modes
-      ['subuh', 'zuhur', 'ashar', 'maghrib', 'isya'].forEach(fId => {
-        if (Math.random() > 0.15) {
-          const modes = ['tepat-waktu', 'jamaah', 'sendiri'];
-          const chosenMode = modes[Math.floor(Math.random() * modes.length)];
-          dayPicks.push(`fardhu-${fId}-${chosenMode}`);
-        }
-      });
-
-      // Pick rawatib
-      rawatibPool.forEach(rId => {
-        if (Math.random() > 0.4) dayPicks.push(rId);
-      });
-
-      // Pick sunnah
-      sunnahPool.forEach(sId => {
-        if (Math.random() > 0.45) dayPicks.push(sId);
-      });
-
-      // Pick tilawah
-      if (Math.random() > 0.3) {
-        dayPicks.push(tilawahPool[Math.floor(Math.random() * tilawahPool.length)]);
-      }
-
-      // Pick puasa if Monday, Thursday, or Ayyamul Bidh (13, 14, 15 Hijriyah)
-      const dHijri = this.getHijriDateParts(d);
-      if (d.getDay() === 1 && Math.random() > 0.35) {
-        dayPicks.push('puasa-senin');
-      } else if (d.getDay() === 4 && Math.random() > 0.35) {
-        dayPicks.push('puasa-kamis');
-      } else if ((dHijri.day === 13 || dHijri.day === 14 || dHijri.day === 15) && Math.random() > 0.25) {
-        dayPicks.push('puasa-ayyamul-bidh');
-      }
-
-      // Pick standard tasks
-      tasksPool.forEach(tId => {
-        if (Math.random() > 0.35) dayPicks.push(tId);
-      });
-
-      this.state.history[dateKey] = dayPicks;
-    }
-
-    // For today, check realistic initial items
-    const todayKey = this.formatDate(today);
-    this.state.history[todayKey] = [
-      'fardhu-subuh-tepat-waktu',
-      'rawatib-subuh-qabliyah',
-      'sunnah-dhuha',
-      'tilawah-2-lembar',
-      'task-dzikir-pagi',
-      'task-sosial-sedekah'
-    ];
-  }
-
   // Initialize
   init() {
     this.loadFromStorage();
-    this.applyTheme(this.state.theme.color, this.state.theme.mode);
+    this.applyTheme(this.state.theme.color, this.state.theme.mode, { userInitiated: false });
     this.bindEvents();
     this.renderProfile();
     this.renderHeatmap();
@@ -762,11 +840,19 @@ class MutabaahApp {
   // ===================================================================
   // THEMING ENGINE (Open Color & Dark/Light Mode)
   // ===================================================================
-  applyTheme(themeKey, mode) {
+  applyTheme(themeKey, mode, options = {}) {
     const palette = OPEN_COLOR_PALETTES[themeKey] || OPEN_COLOR_PALETTES.green;
     const c = palette.colors;
     const root = document.documentElement;
     const isYellowOrLime = themeKey === 'yellow' || themeKey === 'lime';
+    // Text-safe accent shade: dark enough for AA on light surfaces, light
+    // enough for AA on dark surfaces. Theme-light canvases are more saturated,
+    // so they need a slightly darker accent than plain light mode.
+    const strongPrimary = mode === 'light'
+      ? this.mixHex(c[9], '#000000', themeKey === 'yellow' ? 0.28 : 0.12)
+      : mode === 'theme-light'
+        ? this.mixHex(c[9], '#000000', themeKey === 'yellow' ? 0.36 : 0.24)
+        : c[4];
 
     if (mode === 'light') {
       // MODE TERANG STANDARD: Putih / Abu Netral
@@ -780,8 +866,9 @@ class MutabaahApp {
 
       root.style.setProperty('--text-primary', '#212529');
       root.style.setProperty('--text-secondary', '#495057');
-      root.style.setProperty('--text-muted', '#868e96');
-      root.style.setProperty('--text-link', isYellowOrLime ? c[8] : c[6]);
+      root.style.setProperty('--text-muted', '#5c636a');
+      root.style.setProperty('--text-link', strongPrimary);
+      root.style.setProperty('--theme-primary-strong', strongPrimary);
 
       // Heatmap Levels: Kurang (Level 0) -> Penuh (Level 4)
       root.style.setProperty('--theme-level-0', '#e9ecef');
@@ -791,9 +878,9 @@ class MutabaahApp {
       root.style.setProperty('--theme-level-3', c[5]);
       root.style.setProperty('--theme-level-4', c[7]); // tua/penuh
 
-      root.style.setProperty('--theme-primary', isYellowOrLime ? c[7] : c[6]);
-      root.style.setProperty('--theme-btn-text', isYellowOrLime ? '#1c1f24' : '#ffffff');
-      root.style.setProperty('--theme-check-icon-color', isYellowOrLime ? '#1c1f24' : '#ffffff');
+      root.style.setProperty('--theme-primary', strongPrimary);
+      root.style.setProperty('--theme-btn-text', '#ffffff');
+      root.style.setProperty('--theme-check-icon-color', '#ffffff');
       root.style.setProperty('--theme-glow', 'rgba(0, 0, 0, 0.08)');
 
       root.style.setProperty('--theme-checked-bg', c[0]);
@@ -812,8 +899,9 @@ class MutabaahApp {
 
       root.style.setProperty('--text-primary', '#1e1e1e');
       root.style.setProperty('--text-secondary', '#343a40');
-      root.style.setProperty('--text-muted', '#687076');
-      root.style.setProperty('--text-link', isYellowOrLime ? c[9] : c[8]);
+      root.style.setProperty('--text-muted', '#495057');
+      root.style.setProperty('--text-link', strongPrimary);
+      root.style.setProperty('--theme-primary-strong', strongPrimary);
 
       root.style.setProperty('--theme-level-0', '#ffffff');
       root.style.setProperty('--theme-level-0-border', c[3]);
@@ -822,7 +910,7 @@ class MutabaahApp {
       root.style.setProperty('--theme-level-3', c[5]);
       root.style.setProperty('--theme-level-4', c[8]);
 
-      root.style.setProperty('--theme-primary', isYellowOrLime ? c[8] : c[7]);
+      root.style.setProperty('--theme-primary', strongPrimary);
       root.style.setProperty('--theme-btn-text', '#ffffff');
       root.style.setProperty('--theme-check-icon-color', '#ffffff');
       root.style.setProperty('--theme-glow', `rgba(${this.hexToRgb(c[6])}, 0.2)`);
@@ -832,36 +920,44 @@ class MutabaahApp {
 
       document.querySelector('meta[name="theme-color"]')?.setAttribute('content', c[2]);
     } else if (mode === 'theme-dark') {
-      // MODE GELAP TEMA: Background bernuansa tema sedang yang teduh dan nyaman (misal c[4] = #ffa94d pada Surya Sahara, #ffd43b pada Yellow, #a9e34b pada Lime)
-      root.style.setProperty('--bg-canvas', c[4]);
-      root.style.setProperty('--bg-card', '#ffffff');
-      root.style.setProperty('--bg-surface', c[0] || '#fff4e6');
-      root.style.setProperty('--bg-surface-hover', c[1] || '#ffe8cc');
-      root.style.setProperty('--border-default', c[5]);
-      root.style.setProperty('--border-muted', c[3]);
-      root.style.setProperty('--border-subtle', 'rgba(0, 0, 0, 0.08)');
+      // MODE GELAP TEMA: gelap sungguhan dengan tint warna tema (bukan kartu putih).
+      const canvas = this.mixHex(c[7], '#0c0e12', 0.8);
+      const card = this.mixHex(c[8], '#0c0e12', 0.88);
+      const surface = this.mixHex(c[7], '#0c0e12', 0.74);
+      const surfaceHover = this.mixHex(c[6], '#0c0e12', 0.64);
+      const borderDefault = this.mixHex(c[6], '#0c0e12', 0.5);
+      const borderMuted = this.mixHex(c[7], '#0c0e12', 0.7);
 
-      root.style.setProperty('--text-primary', '#1e1e1e');
-      root.style.setProperty('--text-secondary', '#343a40');
-      root.style.setProperty('--text-muted', '#5c636a');
-      root.style.setProperty('--text-link', isYellowOrLime ? c[9] : c[8]);
+      root.style.setProperty('--bg-canvas', canvas);
+      root.style.setProperty('--bg-card', card);
+      root.style.setProperty('--bg-surface', surface);
+      root.style.setProperty('--bg-surface-hover', surfaceHover);
+      root.style.setProperty('--border-default', borderDefault);
+      root.style.setProperty('--border-muted', borderMuted);
+      root.style.setProperty('--border-subtle', 'rgba(255, 255, 255, 0.08)');
 
-      root.style.setProperty('--theme-level-0', '#ffffff');
-      root.style.setProperty('--theme-level-0-border', c[3]);
-      root.style.setProperty('--theme-level-1', c[1]);
-      root.style.setProperty('--theme-level-2', c[3]);
+      root.style.setProperty('--text-primary', '#f8f9fa');
+      root.style.setProperty('--text-secondary', '#dee2e6');
+      root.style.setProperty('--text-muted', '#adb5bd');
+      root.style.setProperty('--text-link', strongPrimary);
+      root.style.setProperty('--theme-primary-strong', strongPrimary);
+
+      root.style.setProperty('--theme-level-0', this.mixHex(c[8], '#0c0e12', 0.86));
+      root.style.setProperty('--theme-level-0-border', this.mixHex(c[7], '#0c0e12', 0.66));
+      root.style.setProperty('--theme-level-1', c[2]);
+      root.style.setProperty('--theme-level-2', c[4]);
       root.style.setProperty('--theme-level-3', c[5]);
-      root.style.setProperty('--theme-level-4', c[8]);
+      root.style.setProperty('--theme-level-4', c[6]);
 
-      root.style.setProperty('--theme-primary', isYellowOrLime ? c[9] : c[7]);
-      root.style.setProperty('--theme-btn-text', '#ffffff');
+      root.style.setProperty('--theme-primary', isYellowOrLime ? c[8] : c[5]);
+      root.style.setProperty('--theme-btn-text', '#15181e');
       root.style.setProperty('--theme-check-icon-color', '#ffffff');
-      root.style.setProperty('--theme-glow', `rgba(${this.hexToRgb(c[6])}, 0.25)`);
+      root.style.setProperty('--theme-glow', `rgba(${this.hexToRgb(c[5])}, 0.35)`);
 
-      root.style.setProperty('--theme-checked-bg', c[1]);
+      root.style.setProperty('--theme-checked-bg', `rgba(${this.hexToRgb(c[8])}, 0.3)`);
       root.style.setProperty('--theme-checked-border', c[6]);
 
-      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', c[4]);
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', canvas);
     } else {
       // MODE GELAP STANDARD: Hitam Elegan (#0c0e12)
       root.style.setProperty('--bg-canvas', '#0c0e12');
@@ -874,8 +970,9 @@ class MutabaahApp {
 
       root.style.setProperty('--text-primary', '#f8f9fa');
       root.style.setProperty('--text-secondary', '#ced4da');
-      root.style.setProperty('--text-muted', '#868e96');
-      root.style.setProperty('--text-link', c[4]);
+      root.style.setProperty('--text-muted', '#adb5bd');
+      root.style.setProperty('--text-link', strongPrimary);
+      root.style.setProperty('--theme-primary-strong', strongPrimary);
 
       // Heatmap Levels: Kurang (Level 0) -> Penuh (Level 4)
       root.style.setProperty('--theme-level-0', '#1a1e24');
@@ -886,8 +983,8 @@ class MutabaahApp {
       root.style.setProperty('--theme-level-4', c[7]); // tua/pekat (Penuh)
 
       root.style.setProperty('--theme-primary', c[5]);
-      root.style.setProperty('--theme-btn-text', isYellowOrLime ? '#15181e' : '#ffffff');
-      root.style.setProperty('--theme-check-icon-color', isYellowOrLime ? '#15181e' : '#ffffff');
+      root.style.setProperty('--theme-btn-text', '#15181e');
+      root.style.setProperty('--theme-check-icon-color', '#ffffff');
       root.style.setProperty('--theme-glow', `rgba(${this.hexToRgb(c[4])}, 0.35)`);
 
       root.style.setProperty('--theme-checked-bg', `rgba(${this.hexToRgb(c[9])}, 0.28)`);
@@ -897,27 +994,32 @@ class MutabaahApp {
     }
 
     // Set Tilawah Bersama accent color (harmonis & kontras anggun)
+    const isLightMode = mode === 'light' || mode === 'theme-light';
     let bersamaCol = '#22b8cf';
     let bersamaBg = 'rgba(34, 184, 207, 0.15)';
     let bersamaBorder = 'rgba(34, 184, 207, 0.45)';
     if (['green', 'teal', 'lime'].includes(themeKey)) {
-      bersamaCol = mode === 'light' ? '#0c8599' : '#22b8cf';
-      bersamaBg = mode === 'light' ? '#e3fafc' : 'rgba(34, 184, 207, 0.15)';
-      bersamaBorder = mode === 'light' ? '#99e9f2' : 'rgba(34, 184, 207, 0.45)';
+      bersamaCol = isLightMode ? '#0b7285' : '#22b8cf';
+      bersamaBg = isLightMode ? '#e3fafc' : 'rgba(34, 184, 207, 0.15)';
+      bersamaBorder = isLightMode ? '#99e9f2' : 'rgba(34, 184, 207, 0.45)';
     } else if (['cyan', 'blue', 'indigo', 'violet', 'grape'].includes(themeKey)) {
-      bersamaCol = mode === 'light' ? '#099268' : '#20c997';
-      bersamaBg = mode === 'light' ? '#e6fcf5' : 'rgba(32, 201, 151, 0.15)';
-      bersamaBorder = mode === 'light' ? '#96f2d7' : 'rgba(32, 201, 151, 0.45)';
+      bersamaCol = isLightMode ? '#0b7285' : '#20c997';
+      bersamaBg = isLightMode ? '#e6fcf5' : 'rgba(32, 201, 151, 0.15)';
+      bersamaBorder = isLightMode ? '#96f2d7' : 'rgba(32, 201, 151, 0.45)';
     } else if (['yellow', 'orange', 'red'].includes(themeKey)) {
-      bersamaCol = mode === 'light' ? '#087f5b' : '#12b886';
-      bersamaBg = mode === 'light' ? '#e6fcf5' : 'rgba(18, 184, 134, 0.15)';
-      bersamaBorder = mode === 'light' ? '#96f2d7' : 'rgba(18, 184, 134, 0.45)';
+      bersamaCol = isLightMode ? '#0b7285' : '#12b886';
+      bersamaBg = isLightMode ? '#e6fcf5' : 'rgba(18, 184, 134, 0.15)';
+      bersamaBorder = isLightMode ? '#96f2d7' : 'rgba(18, 184, 134, 0.45)';
     }
     root.style.setProperty('--theme-bersama-color', bersamaCol);
     root.style.setProperty('--theme-bersama-bg', bersamaBg);
     root.style.setProperty('--theme-bersama-border', bersamaBorder);
 
-    document.body.className = `theme-${themeKey} mode-${mode}`;
+    // Preserve unrelated body classes (e.g. modal-open scroll lock).
+    const bodyClasses = document.body.className
+      .split(/\s+/)
+      .filter(cls => cls && !cls.startsWith('theme-') && !cls.startsWith('mode-'));
+    document.body.className = [...bodyClasses, `theme-${themeKey}`, `mode-${mode}`].join(' ');
 
     // Update Avatar & Cover to match theme if not using custom uploaded image
     if (!this.state.profile.hasCustomAvatar || !this.state.profile.avatar || this.state.profile.avatar.startsWith('data:image/svg+xml')) {
@@ -928,7 +1030,10 @@ class MutabaahApp {
     }
 
     this.state.theme = { color: themeKey, mode: mode };
-    this.saveToStorage();
+    if (options.userInitiated !== false) {
+      this.state.themeUpdatedAt = Date.now();
+    }
+    this.saveToStorage({ skipSync: options.skipSync === true });
     this.renderProfile();
     this.renderThemeModalUI();
   }
@@ -1096,15 +1201,6 @@ class MutabaahApp {
     }
   }
 
-  // Total baseline target count for percentage calculation
-  getTotalAmalanCount() {
-    // 5 Fardhu + 5 Rawatib + 4 Sunnah Shalat + 1 Tilawah target + 1 Puasa target
-    // + all category tasks in state.tasks
-    const baseCount = 5 + 5 + 4 + 1 + 1;
-    const taskCount = this.state.tasks.length;
-    return Math.max(1, baseCount + taskCount);
-  }
-
   // Get prayer execution mode for specific fardhu and date
   getPrayerMode(fardhuId, dateStr) {
     const list = this.state.history[dateStr] || [];
@@ -1142,9 +1238,10 @@ class MutabaahApp {
       this.showToast(`Pilihan ${prayerName} dibatalkan.`);
     }
 
+    this.clearProgressCache(dateStr);
     this.saveToStorage();
     this.renderChecklist();
-    this.renderHeatmap();
+    this.updateHeatmapCell(dateStr);
     this.updateStats();
   }
 
@@ -1160,6 +1257,10 @@ class MutabaahApp {
   // - AMALAN LAINNYA (Puasa, Dzikir, Sosial, Jasadiyah, Fikriyah, Berkarya, Custom):
   //   * Didistribusikan pada sisa 50%
   calculateDailyProgress(dateStr) {
+    if (this._progressCache && this._progressCache.has(dateStr)) {
+      return this._progressCache.get(dateStr);
+    }
+
     const list = this.state.history[dateStr] || [];
 
     // 1. Shalat Fardhu (Maksimal 20%)
@@ -1226,11 +1327,12 @@ class MutabaahApp {
     const puasaDoneCount = hasPuasa ? 1 : 0;
 
     // Hitung seluruh item amalan umum non-shalat, non-tilawah, non-puasa
-    const otherCompletedCount = list.filter(id => 
-      !id.startsWith('fardhu-') && 
-      !id.startsWith('tilawah-') && 
-      !rawatibIds.includes(id) && 
-      !sunnahIds.includes(id) && 
+    const otherCompletedCount = list.filter(id =>
+      typeof id === 'string' &&
+      !id.startsWith('fardhu-') &&
+      !id.startsWith('tilawah-') &&
+      !rawatibIds.includes(id) &&
+      !sunnahIds.includes(id) &&
       !id.startsWith('puasa-')
     ).length;
 
@@ -1246,7 +1348,7 @@ class MutabaahApp {
     const totalDoneCount = shalatDoneCount + tilawahDoneCount + otherDoneCount;
     const totalTargetCount = 5 + 5 + 4 + 1 + otherTargetCount;
 
-    return {
+    const result = {
       percent: totalPercent,
       doneCount: totalDoneCount,
       totalCount: totalTargetCount,
@@ -1254,6 +1356,11 @@ class MutabaahApp {
       tilawahPercent,
       otherPercent: Math.round(otherPercent * 10) / 10
     };
+
+    if (this._progressCache) {
+      this._progressCache.set(dateStr, result);
+    }
+    return result;
   }
 
   // Get Tilawah Mandiri sheet count for a given date
@@ -1321,9 +1428,10 @@ class MutabaahApp {
     }
 
     this.state.history[dateStr] = list;
+    this.clearProgressCache(dateStr);
     this.saveToStorage();
     this.renderChecklist();
-    this.renderHeatmap();
+    this.updateHeatmapCell(dateStr);
     this.updateStats();
 
     if (validCount > 0) {
@@ -1347,9 +1455,10 @@ class MutabaahApp {
     }
 
     this.state.history[dateStr] = list;
+    this.clearProgressCache(dateStr);
     this.saveToStorage();
     this.renderChecklist();
-    this.renderHeatmap();
+    this.updateHeatmapCell(dateStr);
     this.updateStats();
 
     if (validCount > 0) {
@@ -1357,11 +1466,6 @@ class MutabaahApp {
     } else {
       this.showToast('Catatan Tilawah Bersama direset');
     }
-  }
-
-  // Legacy wrapper for Tilawah sheets
-  setTilawahSheets(count, dateStr) {
-    this.setTilawahMandiriSheets(count, dateStr);
   }
 
   // Find human-readable task title for toasts across all configurations
@@ -1467,6 +1571,16 @@ class MutabaahApp {
 
   // Hitung mundur hari besar Islam (Menuju Ramadhan & hari besar berikutnya)
   getUpcomingIslamicCountdown(fromDate = new Date()) {
+    const cacheKey = this.formatDate(fromDate);
+    if (this._countdownCache && this._countdownCache.dateKey === cacheKey) {
+      return this._countdownCache.value;
+    }
+
+    const remember = (value) => {
+      this._countdownCache = { dateKey: cacheKey, value };
+      return value;
+    };
+
     try {
       const start = new Date(fromDate.getFullYear(), fromDate.getMonth(), fromDate.getDate());
       const curH = this.getHijriDateParts(start);
@@ -1475,12 +1589,9 @@ class MutabaahApp {
       // Setelah 1 Ramadhan (atau sudah masuk Ramadhan & seterusnya): hitung mundur hari besar Islam berikutnya
       const isPostRamadhan = (curH.month > 9) || (curH.month === 9 && curH.day > 1);
 
-      let targetEvents;
-      if (!isPostRamadhan) {
-        targetEvents = ISLAMIC_EVENTS.filter(e => e.month === 9 && e.day === 1);
-      } else {
-        targetEvents = ISLAMIC_EVENTS;
-      }
+      const targetEvents = !isPostRamadhan
+        ? ISLAMIC_EVENTS.filter(e => e.month === 9 && e.day === 1)
+        : ISLAMIC_EVENTS;
 
       const cursor = new Date(start.getTime());
       for (let i = 0; i <= 400; i++) {
@@ -1488,28 +1599,28 @@ class MutabaahApp {
         const match = targetEvents.find(e => e.month === h.month && e.day === h.day);
         if (match) {
           if (i === 0) {
-            return {
+            return remember({
               days: 0,
               countText: 'HARI INI',
               label: match.countdownLabel.replace('MENUJU ', ''),
               event: match,
               targetDate: cursor
-            };
+            });
           }
-          return {
+          return remember({
             days: i,
             countText: `-${i}`,
             label: match.countdownLabel,
             event: match,
             targetDate: cursor
-          };
+          });
         }
         cursor.setDate(cursor.getDate() + 1);
       }
-      return { days: 0, countText: '-0', label: 'MENUJU RAMADHAN', event: null };
+      return remember({ days: 0, countText: '-0', label: 'MENUJU RAMADHAN', event: null });
     } catch (e) {
       console.warn('Gagal kalkulasi hitung mundur hari besar Islam:', e);
-      return { days: 0, countText: '-0', label: 'MENUJU RAMADHAN', event: null };
+      return remember({ days: 0, countText: '-0', label: 'MENUJU RAMADHAN', event: null });
     }
   }
 
@@ -1519,12 +1630,18 @@ class MutabaahApp {
   renderHeatmap() {
     const grid = document.getElementById('heatmapGrid');
     if (!grid) return;
+
+    const wrapper = document.getElementById('heatmapWrapper');
+    const previousScrollLeft = wrapper ? wrapper.scrollLeft : 0;
+    const shouldScrollToToday = !this._heatmapInitialized;
+
     grid.innerHTML = '';
 
     const today = new Date();
+    const todayStr = this.formatDate(today);
 
     // 1. Penanggalan dimulai dari tanggal 1 bulan saat pertama kali menggunakan
-    if (!this.state.firstUseDate) {
+    if (!this.state.firstUseDate || !this.isValidDateKey(this.state.firstUseDate)) {
       this.state.firstUseDate = this.formatDate(new Date(today.getFullYear(), today.getMonth(), 1));
     }
 
@@ -1534,12 +1651,6 @@ class MutabaahApp {
     // Align startDate to Ahad (Sunday: day 0 - permulaan pekan kalender Islam)
     const ahadOffset = startDate.getDay();
     startDate.setDate(startDate.getDate() - ahadOffset);
-
-    // Current Sabtu (Saturday: day 6 - penutup pekan kalender Islam)
-    const todayDay = today.getDay();
-    const currentSabtuOffset = 6 - todayDay;
-    const currentSabtu = new Date(today);
-    currentSabtu.setDate(today.getDate() + currentSabtuOffset);
 
     // Buat grafik sampai tanggal 1 bulan Muharram tahun berikutnya agar countdown 1 Muharram berjalan
     const currentHijri = this.getHijriDateParts(today);
@@ -1559,39 +1670,25 @@ class MutabaahApp {
     const endDate = new Date(nextMuharramDate);
     endDate.setDate(nextMuharramDate.getDate() + endSabtuOffset);
 
-    const wrapper = document.getElementById('heatmapWrapper');
-
-    let totalRecordedAmalan = 0;
-
+    const fragment = document.createDocumentFragment();
     let cur = new Date(startDate);
-    const cells = [];
 
     while (cur <= endDate) {
       const dateStr = this.formatDate(cur);
-      const isFuture = cur > today;
-      const isToday = dateStr === this.formatDate(today);
+      const isFuture = dateStr > todayStr;
+      const isToday = dateStr === todayStr;
       const isSelected = dateStr === this.state.selectedDate;
 
       const progress = this.calculateDailyProgress(dateStr);
       const count = isFuture ? 0 : progress.doneCount;
-      totalRecordedAmalan += count;
-
       const percentage = isFuture ? 0 : progress.percent;
-
-      let level = 'level-0';
-      if (!isFuture && count > 0) {
-        if (percentage <= 25) level = 'level-1';
-        else if (percentage <= 50) level = 'level-2';
-        else if (percentage <= 75) level = 'level-3';
-        else level = 'level-4';
-      }
 
       const hijri = this.getHijriDateParts(cur);
       const isAyyamulBidh = (hijri.day === 13 || hijri.day === 14 || hijri.day === 15);
       const islamicEvent = this.getIslamicEvent(hijri.day, hijri.month);
 
       const cell = document.createElement('div');
-      cell.className = `heatmap-cell ${level} ${isSelected ? 'is-selected' : ''} ${isAyyamulBidh ? 'is-ayyamul-bidh' : ''} ${islamicEvent ? 'is-islamic-event' : ''}`;
+      cell.className = this.getHeatmapCellClass(percentage, count, isFuture, isSelected, isAyyamulBidh, !!islamicEvent);
       cell.dataset.date = dateStr;
       cell.dataset.count = count;
       cell.dataset.percent = percentage;
@@ -1629,24 +1726,95 @@ class MutabaahApp {
         cell.appendChild(badge);
       }
 
-      cells.push(cell);
+      fragment.appendChild(cell);
       cur.setDate(cur.getDate() + 1);
     }
 
-    cells.forEach(c => grid.appendChild(c));
+    grid.appendChild(fragment);
+    this._heatmapInitialized = true;
 
-    // Scroll smoothly to current week
-    setTimeout(() => {
-      if (wrapper) {
-        const todayCell = grid.querySelector('.heatmap-cell[style*="border-color"]');
+    if (shouldScrollToToday) {
+      // Auto-scroll hanya pada render pertama; re-render berikutnya tidak boleh
+      // menarik posisi scroll pengguna kembali ke "hari ini".
+      setTimeout(() => {
+        if (!wrapper) return;
+        const todayCell = grid.querySelector(`.heatmap-cell[data-date="${todayStr}"]`);
         if (todayCell) {
           const offsetLeft = todayCell.offsetLeft - wrapper.clientWidth / 2;
           wrapper.scrollTo({ left: Math.max(0, offsetLeft), behavior: 'smooth' });
         } else {
           wrapper.scrollTo({ left: wrapper.scrollWidth, behavior: 'smooth' });
         }
-      }
-    }, 60);
+      }, 60);
+    } else if (wrapper) {
+      wrapper.scrollLeft = previousScrollLeft;
+    }
+  }
+
+  getHeatmapCellClass(percentage, count, isFuture, isSelected, isAyyamulBidh, isIslamicEvent) {
+    let level = 'level-0';
+    if (!isFuture && count > 0) {
+      if (percentage <= 25) level = 'level-1';
+      else if (percentage <= 50) level = 'level-2';
+      else if (percentage <= 75) level = 'level-3';
+      else level = 'level-4';
+    }
+    return `heatmap-cell ${level} ${isSelected ? 'is-selected' : ''} ${isAyyamulBidh ? 'is-ayyamul-bidh' : ''} ${isIslamicEvent ? 'is-islamic-event' : ''}`;
+  }
+
+  // Update one heatmap cell after a checklist change instead of rebuilding ~400 cells.
+  updateHeatmapCell(dateStr) {
+    const grid = document.getElementById('heatmapGrid');
+    if (!grid) return;
+    const cell = grid.querySelector(`.heatmap-cell[data-date="${dateStr}"]`);
+    if (!cell) return;
+
+    const todayStr = this.formatDate(new Date());
+    const isFuture = dateStr > todayStr;
+    const isToday = dateStr === todayStr;
+    const isSelected = dateStr === this.state.selectedDate;
+    const progress = this.calculateDailyProgress(dateStr);
+    const count = isFuture ? 0 : progress.doneCount;
+    const percentage = isFuture ? 0 : progress.percent;
+
+    const hijri = this.getHijriDateParts(this.parseDate(dateStr));
+    const isAyyamulBidh = (hijri.day === 13 || hijri.day === 14 || hijri.day === 15);
+    const islamicEvent = this.getIslamicEvent(hijri.day, hijri.month);
+
+    cell.className = this.getHeatmapCellClass(percentage, count, isFuture, isSelected, isAyyamulBidh, !!islamicEvent);
+    cell.dataset.count = count;
+    cell.dataset.percent = percentage;
+    cell.dataset.hijriDay = hijri.day;
+
+    let eventNote = '';
+    if (islamicEvent) eventNote += ` • ✨ ${islamicEvent.name}`;
+    if (isAyyamulBidh) eventNote += ` • Ayyamul Bidh (${hijri.day} ${hijri.monthName} H)`;
+
+    cell.title = isFuture
+      ? `${hijri.day} ${hijri.monthName} ${hijri.year} H (${dateStr}): Hari mendatang${eventNote}`
+      : `${hijri.day} ${hijri.monthName} ${hijri.year} H (${dateStr}): ${count} amalan selesai (${percentage}%)${eventNote}`;
+    cell.setAttribute('aria-label', cell.title);
+    cell.style.borderColor = isToday ? 'var(--text-primary)' : '';
+  }
+
+  updateHeatmapSelection(previousDate, nextDate) {
+    const grid = document.getElementById('heatmapGrid');
+    if (!grid) return;
+    if (previousDate) {
+      grid.querySelector(`.heatmap-cell[data-date="${previousDate}"]`)?.classList.remove('is-selected');
+    }
+    if (nextDate) {
+      grid.querySelector(`.heatmap-cell[data-date="${nextDate}"]`)?.classList.add('is-selected');
+    }
+  }
+
+  // Change selected date without rebuilding the entire heatmap.
+  setSelectedDate(dateStr) {
+    if (!this.isValidDateKey(dateStr)) return;
+    const previousDate = this.state.selectedDate;
+    this.state.selectedDate = dateStr;
+    this.renderChecklist();
+    this.updateHeatmapSelection(previousDate, dateStr);
   }
 
   // Horizontal Drag-to-Scroll for smooth desktop & touch experience
@@ -1970,9 +2138,17 @@ class MutabaahApp {
         const isScheduledToday = (item.id === 'puasa-senin' && isSenin) ||
                                  (item.id === 'puasa-kamis' && isKamis) ||
                                  (item.id === 'puasa-ayyamul-bidh' && isAyyamulBidh);
+        const escapedItemId = this.escapeHtml(item.id);
+        const itemAriaLabel = [
+          this.escapeHtml(item.title),
+          this.escapeHtml(item.desc),
+          isScheduledToday ? 'Jadwal Hari Ini.' : '',
+          this.escapeHtml(item.badge),
+          isChecked ? 'Selesai' : 'Belum selesai'
+        ].filter(Boolean).join(' ');
 
         html += `
-          <div class="todo-item puasa-item ${isChecked ? 'checked' : ''} ${isScheduledToday ? 'is-scheduled-today' : ''}" data-task-id="${item.id}" tabindex="0" role="checkbox" aria-checked="${isChecked}" aria-label="${this.escapeHtml(item.title)}. ${isChecked ? 'Selesai' : 'Belum selesai'}">
+          <div class="todo-item puasa-item ${isChecked ? 'checked' : ''} ${isScheduledToday ? 'is-scheduled-today' : ''}" data-task-id="${escapedItemId}" tabindex="0" role="checkbox" aria-checked="${isChecked}" aria-label="${itemAriaLabel}">
             <div class="todo-left">
               <div class="custom-checkbox" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
@@ -2016,6 +2192,14 @@ class MutabaahApp {
         const escapedTitle = this.escapeHtml(task.title);
         const escapedCategory = this.escapeHtml(task.category);
         const escapedDesc = task.desc ? `<span class="task-desc">${this.escapeHtml(task.desc)}</span>` : '';
+        const escapedTaskId = this.escapeHtml(task.id);
+        const taskAriaLabel = [
+          escapedTitle,
+          escapedCategory,
+          this.escapeHtml(task.desc || ''),
+          task.id === 'task-sosial-sedekah' ? 'Apresiasi Creator. Bangun GAZA Palestina.' : '',
+          isChecked ? 'Selesai' : 'Belum selesai'
+        ].filter(Boolean).join(' ');
 
         let extraButtonsHtml = '';
         if (task.id === 'task-sosial-sedekah') {
@@ -2044,7 +2228,7 @@ class MutabaahApp {
         }
 
         html += `
-          <div class="todo-item ${isChecked ? 'checked' : ''} ${task.id === 'task-sosial-sedekah' ? 'todo-item-with-actions' : ''}" data-task-id="${task.id}" tabindex="0" role="checkbox" aria-checked="${isChecked}" aria-label="${escapedTitle}, ${escapedCategory}. ${isChecked ? 'Selesai' : 'Belum selesai'}">
+          <div class="todo-item ${isChecked ? 'checked' : ''} ${task.id === 'task-sosial-sedekah' ? 'todo-item-with-actions' : ''}" data-task-id="${escapedTaskId}" tabindex="0" role="checkbox" aria-checked="${isChecked}" aria-label="${taskAriaLabel}">
             <div class="todo-left">
               <div class="custom-checkbox" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor">
@@ -2057,7 +2241,7 @@ class MutabaahApp {
                 ${extraButtonsHtml}
               </div>
             </div>
-            <button class="btn-delete-task" title="Hapus Target" data-id="${task.id}" aria-label="Hapus amalan ${escapedTitle}">
+            <button class="btn-delete-task" title="Hapus Target" data-id="${escapedTaskId}" aria-label="Hapus amalan ${escapedTitle}">
               <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18"></line>
                 <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -2102,9 +2286,10 @@ class MutabaahApp {
       this.showToast(`Alhamdulillah, "${title}" selesai!`);
     }
 
+    this.clearProgressCache(dateStr);
     this.saveToStorage();
     this.renderChecklist();
-    this.renderHeatmap();
+    this.updateHeatmapCell(dateStr);
     this.updateStats();
   }
 
@@ -2121,6 +2306,7 @@ class MutabaahApp {
       desc
     };
     this.state.tasks.push(newTask);
+    this.clearProgressCache();
     this.saveToStorage();
     this.renderChecklist();
     this.renderHeatmap();
@@ -2142,6 +2328,7 @@ class MutabaahApp {
       Object.keys(this.state.history).forEach(date => {
         this.state.history[date] = this.state.history[date].filter(id => id !== taskId);
       });
+      this.clearProgressCache();
       this.saveToStorage();
       this.renderChecklist();
       this.renderHeatmap();
@@ -2150,97 +2337,15 @@ class MutabaahApp {
     }
   }
 
-  // ===================================================================
-  // DEVICE MIGRATION: BACKUP (EXPORT) & IMPORT (RESTORE)
-  // ===================================================================
-  exportBackup() {
-    try {
-      const backupData = {
-        app: 'Mutabaah Yaumiyah',
-        version: 2,
-        exportedAt: new Date().toISOString(),
-        firstUseDate: this.state.firstUseDate,
-        profile: this.state.profile,
-        theme: this.state.theme,
-        tasks: this.state.tasks,
-        history: this.state.history
-      };
-
-      const jsonStr = JSON.stringify(backupData, null, 2);
-      const blob = new Blob([jsonStr], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-
-      const todayStr = this.formatDate(new Date());
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `mutabaah-backup-${todayStr}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      this.showToast('File backup berhasil diunduh!');
-    } catch (err) {
-      console.error('Export error:', err);
-      this.showToast('Gagal membuat file backup.', 'error');
-    }
-  }
-
-  importBackup(file) {
-    if (!file) return;
-
-    if (file.size > 10 * 1024 * 1024) {
-      alert('Ukuran file cadangan terlalu besar (maksimal 10MB).');
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const imported = JSON.parse(e.target.result);
-
-        const validation = this.validateBackupSchema(imported);
-        if (!validation.valid) {
-          alert(`File cadangan ditolak: ${validation.message}`);
-          return;
-        }
-
-        const daysCount = Object.keys(imported.history || {}).length;
-        const confirmMsg = `Ditemukan data cadangan yang valid:\n` +
-          `- Pengguna: ${this.escapeHtml(imported.profile?.name) || 'Hamba Allah'}\n` +
-          `- Target amalan: ${imported.tasks?.length || 0} item\n` +
-          `- Catatan riwayat: ${daysCount} hari\n\n` +
-          `Apakah kamu ingin memulihkan data ini ke perangkat sekarang?`;
-
-        if (confirm(confirmMsg)) {
-          if (imported.profile) this.state.profile = { ...this.state.profile, ...imported.profile };
-          if (imported.theme) this.state.theme = { ...this.state.theme, ...imported.theme };
-          if (imported.firstUseDate) this.state.firstUseDate = imported.firstUseDate;
-          if (imported.tasks) this.state.tasks = imported.tasks;
-          if (imported.history) this.state.history = imported.history;
-
-          this.saveToStorage();
-          this.applyTheme(this.state.theme.color, this.state.theme.mode);
-          this.renderProfile();
-          this.renderHeatmap();
-          this.renderChecklist();
-          this.updateStats();
-
-          this.closeModal('modalBackup');
-          this.showToast('Alhamdulillah, seluruh data berhasil dipulihkan!');
-        }
-      } catch (err) {
-        console.error('Import parse error:', err);
-        alert('Gagal membaca file JSON. Pastikan file tidak rusak.');
-      }
-    };
-    reader.readAsText(file);
-  }
-
   resetAllData() {
     if (confirm('PERINGATAN: Seluruh data catatan mutaba\'ah akan dihapus permanen dari browser ini. Lanjutkan?')) {
+      // Putuskan Drive lebih dulu agar data kosong tidak langsung dipulihkan
+      // kembali dari backup cloud oleh auto-sync.
+      this.disconnectGoogleDrive({ notify: false });
+
       localStorage.removeItem(STORAGE_KEY);
-      localStorage.removeItem('mutabaah_yaumiyah_data_v1');
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+      this.clearProgressCache();
       const now = new Date();
       this.state.firstUseDate = this.formatDate(new Date(now.getFullYear(), now.getMonth(), 1));
       this.state.profile = {
@@ -2254,18 +2359,19 @@ class MutabaahApp {
         cover: this.getThemeCoverSvg('orange', 'light')
       };
       this.state.theme = { color: 'orange', mode: 'light' };
+      this.state.themeUpdatedAt = 0;
       this.state.tasks = [...DEFAULT_TASKS];
-      this.state.history = {}; // Benar-benar kosong dari awal
+      this.state.history = {};
       this.state.selectedDate = this.formatDate(now);
       this.state.activeCategory = 'Shalat';
-      this.saveToStorage();
-      this.applyTheme('orange', 'light');
+      this.saveToStorage({ skipSync: true });
+      this.applyTheme('orange', 'light', { userInitiated: false, skipSync: true });
       this.renderProfile();
       this.renderHeatmap();
       this.renderChecklist();
       this.updateStats();
       this.closeModal('modalBackup');
-      this.showToast('Seluruh data berhasil dihapus. Selamat memulai kembali!', 'success');
+      this.showToast('Data perangkat dihapus. Google Drive diputuskan; backup cloud tidak diubah.', 'success');
     }
   }
 
@@ -2463,9 +2569,7 @@ class MutabaahApp {
     const btnGo = document.getElementById('btnGoToDay');
     btnGo.textContent = isFuture ? 'Buka Tanggal Ini' : 'Buka & Edit Tanggal Ini';
     btnGo.onclick = () => {
-      this.state.selectedDate = dateStr;
-      this.renderChecklist();
-      this.renderHeatmap();
+      this.setSelectedDate(dateStr);
       this.closeModal('modalDayDetail');
       document.querySelector('.checklist-section').scrollIntoView({ behavior: 'smooth' });
     };
@@ -2474,14 +2578,72 @@ class MutabaahApp {
   }
 
   // Modal Control
+  getFocusableElements(container) {
+    return Array.from(container.querySelectorAll(
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )).filter(el => el.offsetParent !== null || el === document.activeElement);
+  }
+
   openModal(modalId) {
     const modal = document.getElementById(modalId);
-    if (modal) modal.classList.add('open');
+    if (!modal) return;
+
+    this._modalFocusStack.push(document.activeElement);
+    modal.classList.add('open');
+    document.body.classList.add('modal-open');
+
+    const sheet = modal.querySelector('.modal-sheet') || modal;
+    if (!sheet.hasAttribute('tabindex')) sheet.setAttribute('tabindex', '-1');
+
+    // Move focus into the dialog so keyboard and screen-reader users stay in it.
+    requestAnimationFrame(() => {
+      if (!modal.classList.contains('open')) return;
+      const focusable = this.getFocusableElements(modal);
+      (focusable[0] || sheet).focus({ preventScroll: true });
+    });
   }
 
   closeModal(modalId) {
     const modal = document.getElementById(modalId);
-    if (modal) modal.classList.remove('open');
+    if (!modal || !modal.classList.contains('open')) return;
+
+    modal.classList.remove('open');
+
+    if (!document.querySelector('.modal-backdrop.open')) {
+      document.body.classList.remove('modal-open');
+    }
+
+    const previousFocus = this._modalFocusStack.pop();
+    if (previousFocus && typeof previousFocus.focus === 'function' && document.contains(previousFocus)) {
+      previousFocus.focus({ preventScroll: true });
+    }
+  }
+
+  trapModalFocus(e) {
+    const activeModal = document.querySelector('.modal-backdrop.open');
+    if (!activeModal || e.key !== 'Tab') return;
+
+    const focusable = this.getFocusableElements(activeModal);
+    if (focusable.length === 0) {
+      e.preventDefault();
+      (activeModal.querySelector('.modal-sheet') || activeModal).focus({ preventScroll: true });
+      return;
+    }
+
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    const current = document.activeElement;
+
+    if (!activeModal.contains(current)) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    } else if (e.shiftKey && current === first) {
+      e.preventDefault();
+      last.focus({ preventScroll: true });
+    } else if (!e.shiftKey && current === last) {
+      e.preventDefault();
+      first.focus({ preventScroll: true });
+    }
   }
 
   // Toast Notification (Wrapped High-Contrast Notification Card)
@@ -2676,16 +2838,27 @@ class MutabaahApp {
       userEmail: '',
       userName: '',
       lastSync: null,
-      token: null,
+      token: null, // access token is kept in memory only
       tokenExpiresAt: 0
     };
 
-    // Load saved configuration from localStorage
+    // Load non-sensitive configuration from localStorage.
     try {
-      const savedConfig = localStorage.getItem('mutabaah_gdrive_config');
+      const savedConfig = localStorage.getItem(GDRIVE_CONFIG_KEY);
       if (savedConfig) {
-        const parsed = JSON.parse(savedConfig);
-        this.gdrive = { ...this.gdrive, ...parsed };
+        const parsed = JSON.parse(savedConfig) || {};
+        this.gdrive = {
+          ...this.gdrive,
+          isConnected: parsed.isConnected === true,
+          userEmail: typeof parsed.userEmail === 'string' ? parsed.userEmail : '',
+          userName: typeof parsed.userName === 'string' ? parsed.userName : '',
+          lastSync: Number.isFinite(Number(parsed.lastSync)) ? Number(parsed.lastSync) : null
+        };
+
+        // Migration: older versions persisted the OAuth access token. Remove it.
+        if (parsed.token !== undefined || parsed.tokenExpiresAt !== undefined) {
+          this.saveGdriveConfig();
+        }
       }
     } catch (e) {
       console.warn('Gdrive config parse error:', e);
@@ -2704,13 +2877,12 @@ class MutabaahApp {
       this.disconnectGoogleDrive();
     });
 
-    // Update Initial UI
     this.updateGdriveUI();
 
-    // Auto-sync on app load if already connected
-    if (this.gdrive.isConnected && this.gdrive.token) {
+    // Token tidak lagi disimpan, jadi coba pulihkan sesi secara silent saat app dibuka.
+    if (this.gdrive.isConnected) {
       setTimeout(() => {
-        this.syncGoogleDrive(false);
+        this.restoreGoogleDriveSession();
       }, 1500);
     }
   }
@@ -2721,13 +2893,12 @@ class MutabaahApp {
 
   saveGdriveConfig() {
     try {
-      localStorage.setItem('mutabaah_gdrive_config', JSON.stringify({
+      // Never persist access tokens. They are short-lived and readable by XSS.
+      localStorage.setItem(GDRIVE_CONFIG_KEY, JSON.stringify({
         isConnected: this.gdrive.isConnected,
         userEmail: this.gdrive.userEmail,
         userName: this.gdrive.userName,
-        lastSync: this.gdrive.lastSync,
-        token: this.gdrive.token,
-        tokenExpiresAt: this.gdrive.tokenExpiresAt
+        lastSync: this.gdrive.lastSync
       }));
     } catch (e) {
       console.error('Save gdrive config error:', e);
@@ -2737,7 +2908,6 @@ class MutabaahApp {
   updateGdriveUI() {
     const badge = document.getElementById('gdriveStatusBadge');
     const connectedView = document.getElementById('gdriveConnectedView');
-    const disconnectedView = document.getElementById('gdriveDisconnectedView');
     const emailEl = document.getElementById('gdriveEmail');
     const syncTimeEl = document.getElementById('gdriveSyncTime');
     const avatarEl = document.getElementById('gdriveAvatarPlaceholder');
@@ -2748,7 +2918,6 @@ class MutabaahApp {
         badge.className = 'gdrive-badge badge-on';
       }
       if (connectedView) connectedView.classList.remove('hidden');
-      if (disconnectedView) disconnectedView.classList.add('hidden');
 
       if (emailEl) emailEl.textContent = this.gdrive.userEmail || 'Akun Google Terhubung';
       if (avatarEl) {
@@ -2770,90 +2939,172 @@ class MutabaahApp {
         badge.className = 'gdrive-badge badge-off';
       }
       if (connectedView) connectedView.classList.add('hidden');
-      if (disconnectedView) disconnectedView.classList.remove('hidden');
     }
   }
 
-  connectGoogleDrive() {
+  requestGoogleToken(promptMode = '') {
+    return new Promise((resolve, reject) => {
+      const clientId = this.getGoogleClientId();
+      if (!clientId) {
+        reject(new Error('Google OAuth Client ID belum dikonfigurasi.'));
+        return;
+      }
+      if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+        reject(new Error('Modul Google Identity belum siap. Coba beberapa saat lagi.'));
+        return;
+      }
+
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        fn(value);
+      };
+
+      const timeoutId = setTimeout(() => {
+        finish(reject, new Error('Waktu otorisasi Google habis. Silakan coba lagi.'));
+      }, 60000);
+
+      try {
+        const tokenClient = google.accounts.oauth2.initTokenClient({
+          client_id: clientId,
+          scope: GDRIVE_SCOPE,
+          callback: (tokenResponse) => {
+            if (tokenResponse.error) {
+              const detail = tokenResponse.error_description || tokenResponse.error;
+              if (tokenResponse.error === 'access_denied') {
+                finish(reject, new Error('Akses ditolak. Tambahkan akun Anda di "Test users" Google Cloud Console atau publikasikan consent screen.'));
+              } else {
+                finish(reject, new Error(`Gagal otorisasi Google: ${detail}`));
+              }
+              return;
+            }
+
+            this.gdrive.token = tokenResponse.access_token;
+            const expiresIn = parseInt(tokenResponse.expires_in, 10) || 3600;
+            this.gdrive.tokenExpiresAt = Date.now() + (expiresIn * 1000);
+            finish(resolve, tokenResponse.access_token);
+          }
+        });
+
+        tokenClient.requestAccessToken(promptMode ? { prompt: promptMode } : {});
+      } catch (err) {
+        finish(reject, err);
+      }
+    });
+  }
+
+  async ensureGdriveToken(options = {}) {
+    const interactive = options.interactive === true;
+
+    if (this.gdrive.token && this.gdrive.tokenExpiresAt - Date.now() > 60000) {
+      return true;
+    }
+    if (!this.gdrive.isConnected && !interactive) {
+      return false;
+    }
+    if (this._gdriveTokenPromise) {
+      return this._gdriveTokenPromise;
+    }
+
+    this._gdriveTokenPromise = (async () => {
+      try {
+        await this.requestGoogleToken(interactive ? 'consent' : '');
+        this.gdrive.isConnected = true;
+        this._gdriveAuthNotified = false;
+        this.saveGdriveConfig();
+        this.updateGdriveUI();
+        return true;
+      } catch (err) {
+        if (interactive) {
+          this.showToast(err.message || 'Gagal otorisasi Google.', 'error');
+        } else {
+          this.markGdriveDisconnected('Sesi Google Drive berakhir. Hubungkan kembali untuk melanjutkan sinkronisasi.');
+        }
+        return false;
+      } finally {
+        this._gdriveTokenPromise = null;
+      }
+    })();
+
+    return this._gdriveTokenPromise;
+  }
+
+  markGdriveDisconnected(message = '') {
+    this.gdrive.isConnected = false;
+    this.gdrive.token = null;
+    this.gdrive.tokenExpiresAt = 0;
+    this.saveGdriveConfig();
+    this.updateGdriveUI();
+
+    if (message && !this._gdriveAuthNotified) {
+      this._gdriveAuthNotified = true;
+      this.showToast(message, 'error');
+    }
+  }
+
+  async fetchGoogleUserInfo() {
+    if (!this.gdrive.token) return;
+    const userRes = await fetch('https://www.googleapis.com/drive/v3/about?fields=user', {
+      headers: { Authorization: `Bearer ${this.gdrive.token}` }
+    });
+    if (userRes.status === 401) {
+      this.markGdriveDisconnected('Sesi Google Drive berakhir. Hubungkan kembali untuk melanjutkan sinkronisasi.');
+      return;
+    }
+    if (!userRes.ok) return;
+
+    const userData = await userRes.json();
+    if (userData.user) {
+      this.gdrive.userEmail = userData.user.emailAddress || '';
+      this.gdrive.userName = userData.user.displayName || '';
+      this.saveGdriveConfig();
+      this.updateGdriveUI();
+    }
+  }
+
+  async restoreGoogleDriveSession() {
+    if (!this.gdrive.isConnected) return;
+    const restored = await this.ensureGdriveToken({ interactive: false });
+    if (!restored) return;
+
+    try {
+      if (!this.gdrive.userEmail) {
+        await this.fetchGoogleUserInfo();
+      }
+      await this.syncGoogleDrive(false);
+    } catch (e) {
+      console.warn('Restore Google Drive session note:', e);
+    }
+  }
+
+  async connectGoogleDrive() {
     if (this.gdrive.isConnected && this.gdrive.userEmail) {
       const confirmSwitch = confirm(`Google Drive saat ini terhubung dengan:\n${this.gdrive.userEmail}\n\nIngin menghubungkan ulang atau mengganti akun Google?`);
       if (!confirmSwitch) return;
     }
-    const clientId = this.getGoogleClientId();
-    if (!clientId) {
-      this.showToast('Google OAuth Client ID belum dikonfigurasi.', 'error');
-      return;
-    }
 
-    if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
-      this.showToast('Modul Google Identity sedang dimuat. Coba beberapa saat lagi.', 'error');
-      return;
-    }
+    const connected = await this.ensureGdriveToken({ interactive: true });
+    if (!connected) return;
 
     try {
-      const tokenClient = google.accounts.oauth2.initTokenClient({
-        client_id: clientId,
-        scope: 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file',
-        callback: async (tokenResponse) => {
-          if (tokenResponse.error) {
-            console.error('Google Auth Error:', tokenResponse);
-            if (tokenResponse.error === 'access_denied') {
-              this.showToast('Akses ditolak (403): Tambahkan akun Anda di "Test users" Google Cloud Console atau publikasikan consent screen.', 'error');
-            } else {
-              this.showToast('Gagal otorisasi Google: ' + (tokenResponse.error_description || tokenResponse.error), 'error');
-            }
-            return;
-          }
-
-          this.gdrive.token = tokenResponse.access_token;
-          const expiresIn = parseInt(tokenResponse.expires_in, 10) || 3600;
-          this.gdrive.tokenExpiresAt = Date.now() + (expiresIn * 1000);
-          this.gdrive.isConnected = true;
-
-          // Fetch user info from Google Drive About API
-          try {
-            const userRes = await fetch('https://www.googleapis.com/drive/v3/about?fields=user', {
-              headers: { Authorization: `Bearer ${tokenResponse.access_token}` }
-            });
-            if (userRes.ok) {
-              const userData = await userRes.json();
-              if (userData.user) {
-                this.gdrive.userEmail = userData.user.emailAddress || '';
-                this.gdrive.userName = userData.user.displayName || '';
-              }
-            }
-          } catch (e) {
-            console.log('Note: User info fetch skipped', e);
-          }
-
-          this.saveGdriveConfig();
-          this.updateGdriveUI();
-          this.showToast('Google Drive berhasil terhubung! Memulai sinkronisasi awal...');
-
-          // Initial sync
-          await this.syncGoogleDrive(true);
-        }
-      });
-
-      tokenClient.requestAccessToken({ prompt: 'consent' });
-    } catch (err) {
-      console.error('Init token client error:', err);
-      this.showToast('Gagal membuka login Google: ' + err.message, 'error');
+      await this.fetchGoogleUserInfo();
+    } catch (e) {
+      console.log('Note: User info fetch skipped', e);
     }
+
+    this._gdriveAuthNotified = false;
+    this.saveGdriveConfig();
+    this.updateGdriveUI();
+    this.showToast('Google Drive berhasil terhubung! Memulai sinkronisasi awal...');
+    await this.syncGoogleDrive(true);
   }
 
   async syncGoogleDrive(isManual = false) {
-    if (!this.gdrive.isConnected) {
+    if (!this.gdrive || !this.gdrive.isConnected) {
       if (isManual) {
         this.showToast('Silakan klik Hubungkan terlebih dahulu untuk menyambungkan Google Drive.', 'info');
-      }
-      return;
-    }
-
-    const token = this.gdrive.token;
-    if (!token) {
-      if (isManual) {
-        this.showToast('Sesi Google Drive belum aktif. Silakan hubungkan kembali.', 'error');
       }
       return;
     }
@@ -2865,18 +3116,20 @@ class MutabaahApp {
     }
 
     try {
+      const hasToken = await this.ensureGdriveToken({ interactive: isManual });
+      if (!hasToken) return;
+
+      const token = this.gdrive.token;
+
       // 1. Search existing file in appDataFolder
-      const searchUrl = "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name='mutabaah_yaumiyah_sync.json'&fields=files(id,name,modifiedTime)";
+      const searchUrl = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=name='${encodeURIComponent(GDRIVE_SYNC_FILE)}'&fields=files(id,name,modifiedTime)`;
       const searchRes = await fetch(searchUrl, {
         headers: { Authorization: `Bearer ${token}` }
       });
 
       if (!searchRes.ok) {
         if (searchRes.status === 401) {
-          this.gdrive.token = null;
-          this.gdrive.isConnected = false;
-          this.saveGdriveConfig();
-          this.updateGdriveUI();
+          this.markGdriveDisconnected('Sesi Google Drive berakhir. Hubungkan kembali untuk melanjutkan sinkronisasi.');
           throw new Error('Sesi Google Drive telah berakhir. Silakan hubungkan kembali.');
         }
         throw new Error(`Gagal membaca Google Drive (HTTP ${searchRes.status})`);
@@ -2891,57 +3144,60 @@ class MutabaahApp {
         const readRes = await fetch(`https://www.googleapis.com/drive/v3/files/${existingFile.id}?alt=media`, {
           headers: { Authorization: `Bearer ${token}` }
         });
-        if (readRes.ok) {
-          try {
-            remotePayload = await readRes.json();
-          } catch (e) {
-            console.warn('Remote file content parse error:', e);
+
+        if (readRes.status === 401) {
+          this.markGdriveDisconnected('Sesi Google Drive berakhir. Hubungkan kembali untuk melanjutkan sinkronisasi.');
+          throw new Error('Sesi Google Drive telah berakhir. Silakan hubungkan kembali.');
+        }
+        if (!readRes.ok) {
+          throw new Error(`Gagal membaca file sinkronisasi (HTTP ${readRes.status})`);
+        }
+
+        try {
+          remotePayload = await readRes.json();
+        } catch (e) {
+          throw new Error('File sinkronisasi di Google Drive rusak (JSON tidak valid). Sinkronisasi dihentikan agar data tidak tertimpa.');
+        }
+
+        if (remotePayload) {
+          const validation = this.validateBackupSchema(remotePayload);
+          if (!validation.valid) {
+            throw new Error(`Data Google Drive ditolak: ${validation.message}`);
           }
         }
       }
 
       // 3. Smart Merge if remote content exists
-      let payloadToUpload;
       if (remotePayload) {
-        const mergedHistory = this.smartMergeHistory(this.state.history, remotePayload.history || {});
-        const mergedTasks = this.smartMergeTasks(this.state.tasks, remotePayload.tasks || []);
-        const mergedProfile = this.smartMergeProfile(this.state.profile, remotePayload.profile || {});
+        this.state.history = this.smartMergeHistory(this.state.history, remotePayload.history || {});
+        this.state.tasks = this.smartMergeTasks(this.state.tasks, remotePayload.tasks || []);
+        this.state.profile = this.smartMergeProfile(this.state.profile, remotePayload.profile || {});
+        this.state.firstUseDate = this.mergeFirstUseDate(this.state.firstUseDate, remotePayload.firstUseDate);
+        this.mergeRemoteTheme(remotePayload.theme, remotePayload.themeUpdatedAt);
+        this.clearProgressCache();
 
-        this.state.history = mergedHistory;
-        this.state.tasks = mergedTasks;
-        this.state.profile = mergedProfile;
+        // Persist with the canonical app schema (never raw state objects).
+        this.saveToStorage({ skipSync: true });
 
-        // Persist locally
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
-
-        // Re-render UI components
         this.renderProfile();
         this.renderHeatmap();
         this.renderChecklist();
         this.updateStats();
-
-        payloadToUpload = {
-          version: '2.0',
-          updatedAt: new Date().toISOString(),
-          profile: this.state.profile,
-          theme: this.state.theme,
-          tasks: this.state.tasks,
-          history: this.state.history
-        };
-      } else {
-        payloadToUpload = {
-          version: '2.0',
-          updatedAt: new Date().toISOString(),
-          profile: this.state.profile,
-          theme: this.state.theme,
-          tasks: this.state.tasks,
-          history: this.state.history
-        };
       }
+
+      const payloadToUpload = {
+        version: '2.0',
+        updatedAt: new Date().toISOString(),
+        firstUseDate: this.state.firstUseDate,
+        profile: this.state.profile,
+        theme: this.state.theme,
+        themeUpdatedAt: this.state.themeUpdatedAt || 0,
+        tasks: this.state.tasks,
+        history: this.state.history
+      };
 
       // 4. Save back to Google Drive
       if (existingFile) {
-        // Update file
         const updateRes = await fetch(`https://www.googleapis.com/upload/drive/v3/files/${existingFile.id}?uploadType=media`, {
           method: 'PATCH',
           headers: {
@@ -2950,15 +3206,14 @@ class MutabaahApp {
           },
           body: JSON.stringify(payloadToUpload)
         });
+        if (updateRes.status === 401) {
+          this.markGdriveDisconnected('Sesi Google Drive berakhir. Hubungkan kembali untuk melanjutkan sinkronisasi.');
+          throw new Error('Sesi Google Drive telah berakhir. Silakan hubungkan kembali.');
+        }
         if (!updateRes.ok) {
           throw new Error(`Gagal memperbarui file di Google Drive (HTTP ${updateRes.status})`);
         }
       } else {
-        // Create new file via multipart
-        const metadata = {
-          name: 'mutabaah_yaumiyah_sync.json',
-          parents: ['appDataFolder']
-        };
         const boundary = '-------mutabaah' + Math.random().toString(36).substring(2);
         const delimiter = "\r\n--" + boundary + "\r\n";
         const closeDelimiter = "\r\n--" + boundary + "--";
@@ -2966,7 +3221,7 @@ class MutabaahApp {
         const multipartBody =
           delimiter +
           'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
-          JSON.stringify(metadata) +
+          JSON.stringify({ name: GDRIVE_SYNC_FILE, parents: ['appDataFolder'] }) +
           delimiter +
           'Content-Type: application/json\r\n\r\n' +
           JSON.stringify(payloadToUpload) +
@@ -2980,6 +3235,10 @@ class MutabaahApp {
           },
           body: multipartBody
         });
+        if (createRes.status === 401) {
+          this.markGdriveDisconnected('Sesi Google Drive berakhir. Hubungkan kembali untuk melanjutkan sinkronisasi.');
+          throw new Error('Sesi Google Drive telah berakhir. Silakan hubungkan kembali.');
+        }
         if (!createRes.ok) {
           throw new Error(`Gagal membuat file di Google Drive (HTTP ${createRes.status})`);
         }
@@ -2995,7 +3254,8 @@ class MutabaahApp {
       }
     } catch (err) {
       console.error('Google Drive Sync Error:', err);
-      if (isManual) {
+      // Notify for manual syncs and for integrity problems that stop auto-sync.
+      if (isManual || /ditolak|rusak|berakhir/i.test(err.message || '')) {
         this.showToast(err.message || 'Gagal menyinkronkan ke Google Drive', 'error');
       }
     } finally {
@@ -3007,7 +3267,7 @@ class MutabaahApp {
   }
 
   triggerDebouncedGdriveSync() {
-    if (!this.gdrive || !this.gdrive.isConnected || !this.gdrive.token) return;
+    if (!this.gdrive || !this.gdrive.isConnected) return;
 
     if (this._gdriveDebounceTimer) {
       clearTimeout(this._gdriveDebounceTimer);
@@ -3018,21 +3278,56 @@ class MutabaahApp {
     }, 3500);
   }
 
-  disconnectGoogleDrive() {
-    if (this.gdrive.token && window.google?.accounts?.oauth2?.revoke) {
+  mergeFirstUseDate(localDate, remoteDate) {
+    const localValid = this.isValidDateKey(localDate);
+    const remoteValid = this.isValidDateKey(remoteDate);
+    if (localValid && remoteValid) return localDate <= remoteDate ? localDate : remoteDate;
+    if (localValid) return localDate;
+    if (remoteValid) return remoteDate;
+    return this.state.firstUseDate;
+  }
+
+  mergeRemoteTheme(remoteTheme, remoteUpdatedAt) {
+    if (!remoteTheme || typeof remoteTheme !== 'object' || Array.isArray(remoteTheme)) return;
+    const remoteMode = LEGACY_THEME_MODES[remoteTheme.mode] || remoteTheme.mode;
+    if (!OPEN_COLOR_PALETTES[remoteTheme.color] || !ALLOWED_THEME_MODES.includes(remoteMode)) return;
+
+    const localUpdated = Number(this.state.themeUpdatedAt) || 0;
+    const remoteUpdated = Number(remoteUpdatedAt) || 0;
+    const localIsDefault = this.state.theme.color === 'orange' && this.state.theme.mode === 'light';
+
+    // New devices (timestamp 0) inherit the cloud theme; a deliberate local
+    // theme change is newer and therefore wins.
+    const shouldAdopt = remoteUpdated > localUpdated ||
+      (remoteUpdated === 0 && localUpdated === 0 && localIsDefault);
+
+    if (!shouldAdopt) return;
+
+    this.state.themeUpdatedAt = remoteUpdated;
+    this.applyTheme(remoteTheme.color, remoteMode, { userInitiated: false, skipSync: true });
+  }
+
+  disconnectGoogleDrive(options = {}) {
+    if (this.gdrive && this.gdrive.token && window.google?.accounts?.oauth2?.revoke) {
       try {
         google.accounts.oauth2.revoke(this.gdrive.token, () => {});
       } catch (e) {}
     }
 
-    this.gdrive.isConnected = false;
-    this.gdrive.token = null;
-    this.gdrive.tokenExpiresAt = 0;
-    this.gdrive.userEmail = '';
-    this.gdrive.userName = '';
-    this.saveGdriveConfig();
-    this.updateGdriveUI();
-    this.showToast('Koneksi Google Drive telah diputuskan.');
+    if (this.gdrive) {
+      this.gdrive.isConnected = false;
+      this.gdrive.token = null;
+      this.gdrive.tokenExpiresAt = 0;
+      this.gdrive.userEmail = '';
+      this.gdrive.userName = '';
+      this.saveGdriveConfig();
+      this.updateGdriveUI();
+    }
+    this._gdriveAuthNotified = false;
+
+    if (options.notify !== false) {
+      this.showToast('Koneksi Google Drive telah diputuskan.');
+    }
   }
 
   // ===================================================================
@@ -3130,9 +3425,7 @@ class MutabaahApp {
     return 0;
   }
 
-  getTilawahSheetsFromList(list = []) {
-    return this.getTilawahMandiriSheetsFromList(list) + this.getTilawahBersamaSheetsFromList(list);
-  }
+
 
   smartMergeTasks(localTasks = [], remoteTasks = []) {
     const taskMap = new Map();
@@ -3297,7 +3590,7 @@ class MutabaahApp {
       bestDayPercent
     });
 
-    this._cachedNarrative = narrative;
+
 
     // Generate 7-Day Achievement Table HTML & Text Summary (Fokus: Shalat, Tilawah, Puasa, Capaian)
     const dayNames = ['Ahad', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
@@ -4115,7 +4408,6 @@ class MutabaahApp {
       this.renderThemeModalUI();
       this.openModal('modalTheme');
     };
-    document.getElementById('btnThemeModal')?.addEventListener('click', openThemeModal);
     document.getElementById('navTheme')?.addEventListener('click', openThemeModal);
 
     // Review Jujur 7 Hari Modal Trigger
@@ -4161,25 +4453,19 @@ class MutabaahApp {
     document.getElementById('btnPrevDate').addEventListener('click', () => {
       const cur = this.parseDate(this.state.selectedDate);
       cur.setDate(cur.getDate() - 1);
-      this.state.selectedDate = this.formatDate(cur);
-      this.renderChecklist();
-      this.renderHeatmap();
+      this.setSelectedDate(this.formatDate(cur));
     });
 
     document.getElementById('btnNextDate').addEventListener('click', () => {
       const cur = this.parseDate(this.state.selectedDate);
       cur.setDate(cur.getDate() + 1);
-      this.state.selectedDate = this.formatDate(cur);
-      this.renderChecklist();
-      this.renderHeatmap();
+      this.setSelectedDate(this.formatDate(cur));
     });
 
     // Calendar Input Change
     document.getElementById('datePickerInput').addEventListener('change', (e) => {
       if (e.target.value) {
-        this.state.selectedDate = e.target.value;
-        this.renderChecklist();
-        this.renderHeatmap();
+        this.setSelectedDate(e.target.value);
       }
     });
 
@@ -4192,14 +4478,16 @@ class MutabaahApp {
       });
     });
 
-    // Global Keyboard: Escape key closes any active modal
+    // Global Keyboard: trap focus inside active modal; Escape closes it
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         const activeModal = document.querySelector('.modal-backdrop.open');
         if (activeModal && activeModal.id) {
           this.closeModal(activeModal.id);
         }
+        return;
       }
+      this.trapModalFocus(e);
     });
 
     // Event Delegation: Heatmap Grid (Click & Keyboard Enter/Space)
@@ -4368,7 +4656,7 @@ class MutabaahApp {
     document.querySelectorAll('.modal-backdrop').forEach(backdrop => {
       backdrop.addEventListener('click', (e) => {
         if (e.target === backdrop) {
-          backdrop.classList.remove('open');
+          this.closeModal(backdrop.id);
         }
       });
     });
@@ -4489,24 +4777,9 @@ class MutabaahApp {
       }
     });
 
-    // Open Backup Modal
+    // Open Google Drive Backup Modal
     const openBackup = () => this.openModal('modalBackup');
-    document.getElementById('btnBackupModal')?.addEventListener('click', openBackup);
     document.getElementById('navBackup')?.addEventListener('click', openBackup);
-
-    // Export Data (Backup - jika tombol ada)
-    document.getElementById('btnExportData')?.addEventListener('click', () => {
-      this.exportBackup();
-    });
-
-    // Import Data (jika input ada)
-    const importInput = document.getElementById('importFileInput');
-    importInput?.addEventListener('change', (e) => {
-      if (e.target.files && e.target.files[0]) {
-        this.importBackup(e.target.files[0]);
-        importInput.value = '';
-      }
-    });
 
     // Reset Data
     document.getElementById('btnResetData').addEventListener('click', () => {

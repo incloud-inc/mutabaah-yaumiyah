@@ -44,15 +44,15 @@
   --theme-bersama-border: rgba(34, 184, 207, 0.45);
 
   /* Status Colors */
-  --status-istiqomah-color: var(--theme-primary);
+  --status-istiqomah-color: #237032;
   --status-istiqomah-bg: rgba(81, 207, 102, 0.12);
   --status-istiqomah-border: rgba(81, 207, 102, 0.35);
 
-  --status-naik-color: #22b8cf;
+  --status-naik-color: #0b7285;
   --status-naik-bg: rgba(34, 184, 207, 0.15);
   --status-naik-border: rgba(34, 184, 207, 0.45);
 
-  --status-turun-color: #ff922b;
+  --status-turun-color: #c92a2a;
   --status-turun-bg: rgba(255, 146, 43, 0.15);
   --status-turun-border: rgba(255, 146, 43, 0.45);
 
@@ -140,7 +140,7 @@ textarea:focus-visible,
   border: 0;
 }
 
-.text-green, .theme-accent { color: var(--theme-primary) !important; }
+.text-green, .theme-accent { color: var(--theme-primary-strong, var(--theme-primary)) !important; }
 .text-muted { color: var(--text-muted) !important; }
 .text-xs { font-size: 0.75rem; }
 .text-red { color: var(--accent-red); }
@@ -395,6 +395,21 @@ textarea:focus-visible,
   border-color: var(--status-istiqomah-border);
 }
 
+body.mode-dark .user-status-pill.status-istiqomah,
+body.mode-theme-dark .user-status-pill.status-istiqomah {
+  color: #69db7c;
+}
+
+body.mode-dark .user-status-pill.status-iman-naik,
+body.mode-theme-dark .user-status-pill.status-iman-naik {
+  color: #66d9e8;
+}
+
+body.mode-dark .user-status-pill.status-iman-turun,
+body.mode-theme-dark .user-status-pill.status-iman-turun {
+  color: #ffa94d;
+}
+
 .user-status-pill.status-iman-naik {
   color: var(--status-naik-color);
   background: var(--status-naik-bg);
@@ -604,16 +619,16 @@ textarea:focus-visible,
 .heatmap-grid {
   display: grid;
   grid-auto-flow: column;
-  grid-template-rows: repeat(7, 18px);
-  grid-auto-columns: 18px;
+  grid-template-rows: repeat(7, 24px);
+  grid-auto-columns: 24px;
   gap: 4px;
   align-items: center;
 }
 
-/* Individual Cell in Heatmap (Enlarged 50% for comfortable index finger tapping) */
+/* Individual Cell in Heatmap: 24px is the WCAG 2.2 minimum touch target. */
 .heatmap-cell {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   border-radius: 4px;
   background-color: var(--theme-level-0);
   border: 1px solid var(--theme-level-0-border);
@@ -638,7 +653,7 @@ textarea:focus-visible,
 
 .heatmap-cell.level-0 .heatmap-hijri-badge {
   color: var(--text-muted);
-  opacity: 0.85;
+  opacity: 1;
 }
 
 .heatmap-cell.level-1 .heatmap-hijri-badge,
@@ -684,7 +699,7 @@ body.mode-light .heatmap-cell.level-4 .heatmap-hijri-badge {
   line-height: 1;
   pointer-events: none;
   user-select: none;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
 }
 
 .heatmap-cell.level-3 .heatmap-event-badge,
@@ -706,7 +721,7 @@ body.mode-light .heatmap-cell.level-4 .heatmap-hijri-badge {
 .day-detail-event-title {
   font-size: 0.85rem;
   font-weight: 700;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   margin-bottom: 3px;
   display: flex;
   align-items: center;
@@ -928,7 +943,7 @@ body.mode-light .heatmap-cell.level-4 .heatmap-hijri-badge {
   font-family: var(--font-mono);
   font-size: 0.85rem;
   font-weight: 700;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
 }
 
 .progress-bar-bg {
@@ -1178,7 +1193,7 @@ body.mode-light .heatmap-cell.level-4 .heatmap-hijri-badge {
   padding: 2px 7px;
   border-radius: var(--radius-full);
   background: rgba(255, 255, 255, 0.06);
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   border: 1px solid var(--border-default);
 }
 
@@ -1244,13 +1259,14 @@ body.mode-light .heatmap-cell.level-4 .heatmap-hijri-badge {
   padding: 1px 5px;
   border-radius: var(--radius-full);
   background: rgba(0, 0, 0, 0.08);
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   margin-left: 2px;
   display: inline-block;
   line-height: 1.2;
 }
 
-body.mode-dark .prayer-pill-points {
+body.mode-dark .prayer-pill-points,
+body.mode-theme-dark .prayer-pill-points {
   background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
@@ -1312,7 +1328,7 @@ body.mode-dark .prayer-pill-points {
 .sunnah-divider-text {
   font-size: 0.74rem;
   font-weight: 700;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   text-transform: uppercase;
   letter-spacing: 0.5px;
   display: flex;
@@ -1346,7 +1362,7 @@ body.mode-dark .prayer-pill-points {
   height: 32px;
   border-radius: 8px;
   background: var(--theme-checked-bg);
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1426,7 +1442,7 @@ body.mode-dark .prayer-pill-points {
 }
 
 .tilawah-pill.active .tilawah-pill-label {
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
 }
 
 .tilawah-pill-indicator {
@@ -1553,7 +1569,7 @@ body.mode-dark .prayer-pill-points {
 }
 
 .nav-item.active {
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
 }
 
 .nav-item:active {
@@ -1581,6 +1597,16 @@ body.mode-dark .prayer-pill-points {
 .modal-backdrop.open {
   opacity: 1;
   pointer-events: auto;
+}
+
+body.modal-open {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.modal-sheet:focus {
+  outline: 2px solid var(--theme-primary);
+  outline-offset: -2px;
 }
 
 .modal-sheet {
@@ -1924,7 +1950,7 @@ body.mode-dark .prayer-pill-points {
 .day-detail-group-title {
   font-size: 0.72rem;
   font-weight: 700;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   text-transform: uppercase;
   letter-spacing: 0.4px;
   padding: 4px 2px 2px 2px;
@@ -1980,11 +2006,10 @@ body.mode-dark .prayer-pill-points {
   transition: transform 0.2s ease;
 }
 
-/* Light Mode & Theme Modes: Solid White background, high contrast dark text */
+/* Light Mode: Solid White background, high contrast dark text */
 body.mode-light .toast-wrapper,
 body.mode-terang .toast-wrapper,
-body.mode-theme-light .toast-wrapper,
-body.mode-theme-dark .toast-wrapper {
+body.mode-theme-light .toast-wrapper {
   background: #ffffff !important;
   color: #1a1e24 !important;
   opacity: 1 !important;
@@ -1995,8 +2020,7 @@ body.mode-theme-dark .toast-wrapper {
 
 body.mode-light .toast-message,
 body.mode-terang .toast-message,
-body.mode-theme-light .toast-message,
-body.mode-theme-dark .toast-message {
+body.mode-theme-light .toast-message {
   color: #1a1e24 !important;
   font-weight: 700 !important;
   font-size: 0.88rem;
@@ -2004,7 +2028,8 @@ body.mode-theme-dark .toast-message {
 
 /* Dark Mode: Deep dark card (#15181e), crisp white text, glowing theme border */
 body.mode-dark .toast-wrapper,
-body.mode-gelap .toast-wrapper {
+body.mode-gelap .toast-wrapper,
+body.mode-theme-dark .toast-wrapper {
   background: #15181e !important;
   color: #f8f9fa !important;
   opacity: 1 !important;
@@ -2014,7 +2039,8 @@ body.mode-gelap .toast-wrapper {
 }
 
 body.mode-dark .toast-message,
-body.mode-gelap .toast-message {
+body.mode-gelap .toast-message,
+body.mode-theme-dark .toast-message {
   color: #f8f9fa !important;
   font-weight: 700 !important;
   font-size: 0.88rem;
@@ -2065,7 +2091,7 @@ body.mode-gelap .toast-message {
 
 .footer-link:hover {
   text-decoration: underline;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
 }
 
 .footer-wa-link {
@@ -2387,7 +2413,7 @@ body.mode-gelap .toast-message {
   font-size: 1.35rem;
   font-weight: 800;
   font-family: var(--font-mono);
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   line-height: 1.2;
 }
 
@@ -2415,7 +2441,7 @@ body.mode-gelap .toast-message {
   margin-bottom: 12px;
   padding-bottom: 8px;
   border-bottom: 1px dashed var(--border-default);
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   font-weight: 700;
   font-size: 0.8rem;
   letter-spacing: 0.3px;
@@ -2442,17 +2468,17 @@ body.mode-gelap .toast-message {
 
 .review-narrative-text strong {
   font-weight: 750;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
 }
 
 body.mode-light .review-narrative-text strong,
-body.mode-theme-light .review-narrative-text strong,
-body.mode-theme-dark .review-narrative-text strong {
+body.mode-theme-light .review-narrative-text strong {
   color: #1c1f24;
   font-weight: 800;
 }
 
-body.mode-dark .review-narrative-text strong {
+body.mode-dark .review-narrative-text strong,
+body.mode-theme-dark .review-narrative-text strong {
   color: #f8f9fa;
   font-weight: 800;
 }
@@ -2473,7 +2499,7 @@ body.mode-dark .review-narrative-text strong {
   margin-bottom: 10px;
   padding-bottom: 8px;
   border-bottom: 1px dashed var(--border-default);
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   font-weight: 700;
   font-size: 0.8rem;
   letter-spacing: 0.3px;
@@ -2524,13 +2550,13 @@ body.mode-dark .review-narrative-text strong {
   background: rgba(0, 0, 0, 0.03);
 }
 
-body.mode-dark .review-table tr.is-today-row {
+body.mode-dark .review-table tr.is-today-row,
+body.mode-theme-dark .review-table tr.is-today-row {
   background: rgba(255, 255, 255, 0.08);
 }
 
 body.mode-light .review-table tr.is-today-row,
-body.mode-theme-light .review-table tr.is-today-row,
-body.mode-theme-dark .review-table tr.is-today-row {
+body.mode-theme-light .review-table tr.is-today-row {
   background: rgba(0, 0, 0, 0.04);
 }
 
@@ -2565,7 +2591,7 @@ body.mode-theme-dark .review-table tr.is-today-row {
   display: block;
   font-size: 0.78rem;
   font-weight: 700;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   line-height: 1.25;
 }
 
@@ -2598,7 +2624,7 @@ body.mode-theme-dark .review-table tr.is-today-row {
 .review-tilawah-badge {
   font-size: 0.72rem;
   font-weight: 600;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   display: inline-block;
 }
 
@@ -2646,7 +2672,8 @@ body.mode-theme-dark .review-table tr.is-today-row {
   white-space: nowrap;
 }
 
-body.mode-dark .review-puasa-badge {
+body.mode-dark .review-puasa-badge,
+body.mode-theme-dark .review-puasa-badge {
   background: rgba(81, 207, 102, 0.15);
   color: #69db7c;
   border-color: rgba(81, 207, 102, 0.3);
@@ -2666,7 +2693,7 @@ body.mode-dark .review-puasa-badge {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   font-size: 0.75rem;
   font-weight: 700;
   margin-bottom: 4px;
@@ -2737,10 +2764,10 @@ body.mode-dark .review-puasa-badge {
 .pct-low { background: rgba(232, 89, 12, 0.16); color: #e8590c; }
 .pct-zero { background: rgba(134, 142, 150, 0.16); color: var(--text-muted); }
 
-body.mode-dark .pct-high { color: #69db7c; background: rgba(81, 207, 102, 0.18); }
-body.mode-dark .pct-mid { color: #74c0fc; background: rgba(77, 171, 247, 0.18); }
-body.mode-dark .pct-low { color: #ffa94d; background: rgba(255, 169, 77, 0.18); }
-body.mode-dark .pct-zero { color: #868e96; background: rgba(134, 142, 150, 0.18); }
+body.mode-dark .pct-high, body.mode-theme-dark .pct-high { color: #69db7c; background: rgba(81, 207, 102, 0.18); }
+body.mode-dark .pct-mid, body.mode-theme-dark .pct-mid { color: #74c0fc; background: rgba(77, 171, 247, 0.18); }
+body.mode-dark .pct-low, body.mode-theme-dark .pct-low { color: #ffa94d; background: rgba(255, 169, 77, 0.18); }
+body.mode-dark .pct-zero, body.mode-theme-dark .pct-zero { color: #868e96; background: rgba(134, 142, 150, 0.18); }
 
 .modal-review-actions {
   display: flex;
@@ -2797,7 +2824,7 @@ body.mode-dark .pct-zero { color: #868e96; background: rgba(134, 142, 150, 0.18)
 
 .badge-mandiri {
   background: var(--theme-checked-bg);
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   border: 1px solid var(--theme-checked-border);
 }
 
@@ -2845,7 +2872,7 @@ body.mode-dark .pct-zero { color: #868e96; background: rgba(134, 142, 150, 0.18)
 
 .stepper-mandiri .tilawah-stepper-btn:hover {
   border-color: var(--theme-primary);
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   transform: scale(1.05);
 }
 
@@ -2886,7 +2913,7 @@ body.mode-dark .pct-zero { color: #868e96; background: rgba(134, 142, 150, 0.18)
 }
 
 .stepper-mandiri .tilawah-number-input {
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
 }
 
 .stepper-mandiri .tilawah-number-input:focus {
@@ -2964,13 +2991,15 @@ body.mode-dark .pct-zero { color: #868e96; background: rgba(134, 142, 150, 0.18)
   color: #ffffff;
 }
 
-body.mode-dark .btn-qris {
+body.mode-dark .btn-qris,
+body.mode-theme-dark .btn-qris {
   background: rgba(77, 171, 247, 0.16);
   color: #74c0fc;
   border-color: rgba(77, 171, 247, 0.35);
 }
 
-body.mode-dark .btn-palestina {
+body.mode-dark .btn-palestina,
+body.mode-theme-dark .btn-palestina {
   background: rgba(81, 207, 102, 0.16);
   color: #69db7c;
   border-color: rgba(81, 207, 102, 0.35);
@@ -3035,11 +3064,10 @@ body.mode-dark .btn-palestina {
   transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
-/* Light & Theme Modes: Solid pure white, dark crisp text */
+/* Light Mode: Solid pure white, dark crisp text */
 body.mode-light .pwa-install-card,
 body.mode-terang .pwa-install-card,
-body.mode-theme-light .pwa-install-card,
-body.mode-theme-dark .pwa-install-card {
+body.mode-theme-light .pwa-install-card {
   background: #ffffff !important;
   color: #1a1e24 !important;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.26), 0 0 20px var(--theme-glow);
@@ -3047,33 +3075,34 @@ body.mode-theme-dark .pwa-install-card {
 
 body.mode-light .pwa-install-title,
 body.mode-terang .pwa-install-title,
-body.mode-theme-light .pwa-install-title,
-body.mode-theme-dark .pwa-install-title {
+body.mode-theme-light .pwa-install-title {
   color: #111418 !important;
 }
 
 body.mode-light .pwa-install-desc,
 body.mode-terang .pwa-install-desc,
-body.mode-theme-light .pwa-install-desc,
-body.mode-theme-dark .pwa-install-desc {
+body.mode-theme-light .pwa-install-desc {
   color: #495057 !important;
 }
 
 /* Dark Mode: Solid deep dark (#15181e), high contrast white text */
 body.mode-dark .pwa-install-card,
-body.mode-gelap .pwa-install-card {
+body.mode-gelap .pwa-install-card,
+body.mode-theme-dark .pwa-install-card {
   background: #15181e !important;
   color: #f8f9fa !important;
   box-shadow: 0 18px 45px rgba(0, 0, 0, 0.8), 0 0 22px var(--theme-glow);
 }
 
 body.mode-dark .pwa-install-title,
-body.mode-gelap .pwa-install-title {
+body.mode-gelap .pwa-install-title,
+body.mode-theme-dark .pwa-install-title {
   color: #f8f9fa !important;
 }
 
 body.mode-dark .pwa-install-desc,
-body.mode-gelap .pwa-install-desc {
+body.mode-gelap .pwa-install-desc,
+body.mode-theme-dark .pwa-install-desc {
   color: #adb5bd !important;
 }
 
@@ -3123,7 +3152,7 @@ body.mode-gelap .pwa-install-desc {
   font-weight: 700;
   font-family: var(--font-mono);
   background: var(--theme-checked-bg, rgba(43, 138, 62, 0.15));
-  color: var(--theme-primary);
+  color: var(--theme-primary-strong, var(--theme-primary));
   border: 1px solid var(--theme-primary);
   padding: 1px 7px;
   border-radius: var(--radius-full);
@@ -3200,7 +3229,8 @@ body.mode-gelap .pwa-install-desc {
   background: rgba(0, 0, 0, 0.08);
 }
 
-body.mode-dark .pwa-timer-track {
+body.mode-dark .pwa-timer-track,
+body.mode-theme-dark .pwa-timer-track {
   background: rgba(255, 255, 255, 0.1);
 }
 
@@ -3284,7 +3314,8 @@ body.mode-dark .pwa-timer-track {
   border: 1px solid rgba(43, 138, 62, 0.3);
 }
 
-body.mode-dark .gdrive-badge.badge-on {
+body.mode-dark .gdrive-badge.badge-on,
+body.mode-theme-dark .gdrive-badge.badge-on {
   background: rgba(81, 207, 102, 0.2);
   color: #69db7c;
   border-color: rgba(81, 207, 102, 0.4);
