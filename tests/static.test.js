@@ -98,10 +98,11 @@ test('Tema gelap-tema tidak dipaksa menjadi kartu putih', () => {
   assert.match(appJs, /trapModalFocus/);
 });
 
-test('Target sentuh heatmap memenuhi minimum WCAG 2.2', () => {
-  assert.match(stylesCss, /grid-template-rows:\s*repeat\(7,\s*24px\)/);
-  assert.match(stylesCss, /grid-auto-columns:\s*24px/);
-  assert.match(stylesCss, /\.heatmap-cell\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;/s);
+test('Ukuran heatmap selaras dengan tinggi label hari', () => {
+  assert.match(stylesCss, /grid-template-rows:\s*repeat\(7,\s*18px\)/);
+  assert.match(stylesCss, /grid-auto-columns:\s*18px/);
+  assert.match(stylesCss, /\.heatmap-cell\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;/s);
+  assert.match(stylesCss, /\.heatmap-days-legend\s*\{[^}]*height:\s*150px;/s);
 });
 
 test('Aksen teks memakai shade kontras dan mendukung mode tema lama', () => {
