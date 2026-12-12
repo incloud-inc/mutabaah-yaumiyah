@@ -103,6 +103,10 @@ test('Ukuran heatmap selaras dengan tinggi label hari', () => {
   assert.match(stylesCss, /grid-auto-columns:\s*18px/);
   assert.match(stylesCss, /\.heatmap-cell\s*\{[^}]*width:\s*18px;[^}]*height:\s*18px;/s);
   assert.match(stylesCss, /\.heatmap-days-legend\s*\{[^}]*height:\s*150px;/s);
+  assert.match(stylesCss, /nth-child\(1\)\s*\{\s*grid-row:\s*1;/);
+  assert.match(stylesCss, /nth-child\(2\)\s*\{\s*grid-row:\s*3;/);
+  assert.match(stylesCss, /nth-child\(3\)\s*\{\s*grid-row:\s*5;/);
+  assert.match(stylesCss, /nth-child\(4\)\s*\{\s*grid-row:\s*7;/);
 });
 
 test('Aksen teks memakai shade kontras dan mendukung mode tema lama', () => {

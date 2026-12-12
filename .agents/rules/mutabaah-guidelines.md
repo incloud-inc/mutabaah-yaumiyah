@@ -30,7 +30,7 @@ Dokumen ini memuat aturan dasar (*invariants*) dan standar pengembangan aplikasi
    - Access token OAuth hanya boleh berada di memori. Jangan pernah menyimpan token di `localStorage`; konfigurasi non-sensitif disimpan di `GDRIVE_CONFIG_KEY`.
 
 5. **Ergonomi Layar Sentuh & Aksesibilitas (WCAG 2.1 AA)**:
-   - Sel heatmap berukuran 18px dengan pitch 22px. Tinggi `.heatmap-days-legend` wajib disamakan dengan grid (7 × 18px + 6 × 4px gap = 150px), dan label Ahd/Sel/Kam/Sab diposisikan pada baris grid 1/2/4/7 agar tetap sejajar.
+   - Sel heatmap berukuran 18px dengan pitch 22px. Tinggi `.heatmap-days-legend` wajib disamakan dengan grid (7 × 18px + 6 × 4px gap = 150px), dan label Ahd/Sel/Kam/Sab diposisikan pada baris grid 1/3/5/7 agar tetap sejajar.
    - Seluruh dialog modal wajib menyertakan `role="dialog"`, `aria-modal="true"`, dan `aria-labelledby`.
    - Seluruh tombol berbasis icon wajib menyertakan atribut `aria-label`.
    - Dukung tombol `Escape` untuk menutup modal, focus trap saat modal terbuka, navigasi keyboard (Enter/Space pada sel heatmap dan checklist), dan jangan menonaktifkan zoom browser (`user-scalable=no`/`maximum-scale=1`).

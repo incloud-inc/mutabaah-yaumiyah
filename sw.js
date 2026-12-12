@@ -1,5 +1,5 @@
 // Mutaba'ah Yaumiyah Service Worker for reliable offline support
-const CACHE_NAME = 'mutabaah-cache-v33';
+const CACHE_NAME = 'mutabaah-cache-v34';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
