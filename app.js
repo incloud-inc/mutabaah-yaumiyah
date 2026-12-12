@@ -2141,9 +2141,9 @@ class MutabaahApp {
         const escapedItemId = this.escapeHtml(item.id);
         const itemAriaLabel = [
           this.escapeHtml(item.title),
-          this.escapeHtml(item.desc),
-          isScheduledToday ? 'Jadwal Hari Ini.' : '',
+          isScheduledToday ? 'Jadwal Hari Ini' : '',
           this.escapeHtml(item.badge),
+          this.escapeHtml(item.desc),
           isChecked ? 'Selesai' : 'Belum selesai'
         ].filter(Boolean).join(' ');
 
@@ -2195,9 +2195,9 @@ class MutabaahApp {
         const escapedTaskId = this.escapeHtml(task.id);
         const taskAriaLabel = [
           escapedTitle,
-          escapedCategory,
           this.escapeHtml(task.desc || ''),
-          task.id === 'task-sosial-sedekah' ? 'Apresiasi Creator. Bangun GAZA Palestina.' : '',
+          task.id === 'task-sosial-sedekah' ? 'Apresiasi Creator Fidyah Lain-lain Bangun GAZA Palestina' : '',
+          escapedCategory,
           isChecked ? 'Selesai' : 'Belum selesai'
         ].filter(Boolean).join(' ');
 
@@ -2214,6 +2214,22 @@ class MutabaahApp {
                 </svg>
                 <span>Apresiasi Creator</span>
               </button>
+              <a href="https://sedekah.id/campaigns/tunaikan-fidyah?ref=tatag-wara-95aw&amp;utm_source=mitra&amp;utm_medium=affiliate&amp;utm_campaign=tatag-wara-95aw" target="_blank" rel="noopener noreferrer" class="btn-sedekah-action btn-fidyah" title="Tunaikan Fidyah">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="6" width="18" height="14" rx="2"></rect>
+                  <path d="M3 10h18"></path>
+                  <path d="M16 15h2"></path>
+                </svg>
+                <span>Fidyah</span>
+              </a>
+              <a href="https://sedekah.id/?ref=tatag-wara-95aw&amp;utm_source=mitra&amp;utm_medium=affiliate&amp;utm_campaign=tatag-wara-95aw" target="_blank" rel="noopener noreferrer" class="btn-sedekah-action btn-lainnya" title="Donasi Lain-lain">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="5" cy="12" r="1.6"></circle>
+                  <circle cx="12" cy="12" r="1.6"></circle>
+                  <circle cx="19" cy="12" r="1.6"></circle>
+                </svg>
+                <span>Lain-lain</span>
+              </a>
               <a href="https://sedekah.id/campaigns/dapurpalestina?ref=tatag-wara-95aw&amp;utm_source=mitra&amp;utm_medium=affiliate&amp;utm_campaign=tatag-wara-95aw" target="_blank" rel="noopener noreferrer" class="btn-sedekah-action btn-palestina" title="Donasi Dapur Umum Palestina">
                 <span class="flag-icon">🇵🇸</span>
                 <span>Bangun GAZA Palestina</span>

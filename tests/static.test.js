@@ -115,3 +115,12 @@ test('README mencerminkan arsitektur saat ini', () => {
   assert.match(readme, /8 kategori/i);
   assert.match(readme, /MIT License/i);
 });
+
+test('Kotak Sedekah Subuh memuat tautan Fidyah dan Lain-lain', () => {
+  assert.match(appJs, /class="btn-sedekah-action btn-fidyah"/);
+  assert.match(appJs, /class="btn-sedekah-action btn-lainnya"/);
+  assert.ok(appJs.includes('https://sedekah.id/campaigns/tunaikan-fidyah?ref=tatag-wara-95aw&amp;'));
+  assert.ok(appJs.includes('https://sedekah.id/?ref=tatag-wara-95aw&amp;'));
+  assert.match(stylesCss, /\.btn-fidyah\s*\{/);
+  assert.match(stylesCss, /\.btn-lainnya\s*\{/);
+});

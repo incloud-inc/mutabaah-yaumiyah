@@ -2971,23 +2971,45 @@ body.mode-dark .pct-zero, body.mode-theme-dark .pct-zero { color: #868e96; backg
 
 .btn-qris {
   background: rgba(34, 139, 230, 0.12);
-  color: #228be6;
+  color: #1864ab;
   border: 1px solid rgba(34, 139, 230, 0.3);
 }
 
 .btn-qris:hover, .btn-qris:active {
-  background: #228be6;
+  background: #1864ab;
+  color: #ffffff;
+}
+
+.btn-fidyah {
+  background: rgba(134, 46, 156, 0.12);
+  color: #862e9c;
+  border: 1px solid rgba(134, 46, 156, 0.3);
+}
+
+.btn-fidyah:hover, .btn-fidyah:active {
+  background: #862e9c;
+  color: #ffffff;
+}
+
+.btn-lainnya {
+  background: rgba(217, 72, 15, 0.12);
+  color: #a5370b;
+  border: 1px solid rgba(217, 72, 15, 0.3);
+}
+
+.btn-lainnya:hover, .btn-lainnya:active {
+  background: #a5370b;
   color: #ffffff;
 }
 
 .btn-palestina {
   background: rgba(43, 138, 62, 0.12);
-  color: #2b8a3e;
+  color: #237032;
   border: 1px solid rgba(43, 138, 62, 0.3);
 }
 
 .btn-palestina:hover, .btn-palestina:active {
-  background: #2b8a3e;
+  background: #237032;
   color: #ffffff;
 }
 
@@ -2996,6 +3018,20 @@ body.mode-theme-dark .btn-qris {
   background: rgba(77, 171, 247, 0.16);
   color: #74c0fc;
   border-color: rgba(77, 171, 247, 0.35);
+}
+
+body.mode-dark .btn-fidyah,
+body.mode-theme-dark .btn-fidyah {
+  background: rgba(156, 54, 181, 0.18);
+  color: #e599f7;
+  border-color: rgba(156, 54, 181, 0.4);
+}
+
+body.mode-dark .btn-lainnya,
+body.mode-theme-dark .btn-lainnya {
+  background: rgba(217, 72, 15, 0.18);
+  color: #ffc078;
+  border-color: rgba(217, 72, 15, 0.4);
 }
 
 body.mode-dark .btn-palestina,
